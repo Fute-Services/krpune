@@ -1,0 +1,151 @@
+#!/usr/bin/env node
+/**
+ * Project Watch - looks at the live site, the deploys, the checks, the two
+ * app copies and the deadlines, then tells people what needs doing.
+ *
+ *   node watch/run.mjs              run the checks, open/update/close alerts
+ *   node watch/run.mjs digest       the same, plus the daily summary
+ *   node watch/run.mjs --dry-run    print what would happen, change nothing
+ *
+ * See watch/README.md.
+ */
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createGitHub } from './lib/github.mjs';
+import { checkSite, checkMedia, checkDeploy, checkCi, checkSync, checkDeadlines, checkKeys } from './lib/checks.mjs';
+import { reconcile, postDigest } from './lib/threads.mjs';
+import { reword, LEVEL_LABEL } from './lib/message.mjs';
+import { createTelegram, shouldPush } from './lib/notify.mjs';
+import { hourInZone, ymdInZone, prettyDate, plural } from './lib/deadline.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const root = path.resolve(here, '..');
+const args = process.argv.slice(2);
+const dryRun = args.includes('--dry-run');
+const digest = args.includes('digest');
+const log = console.log;
+
+// WATCH_CONFIG lets the same code watch another project, or a test config.
+const cfg = JSON.parse(readFileSync(process.env.WATCH_CONFIG || path.join(here, 'watch.config.json'), 'utf8'));
+const now = new Date();
+const gh = createGitHub({ repo: cfg.repo, token: process.env.GITHUB_TOKEN, dryRun, log });
+const telegram = createTelegram({ dryRun, log });
+const chat = process.env.TELEGRAM_CHAT_ID;
+const leadChat = process.env.TELEGRAM_LEAD_CHAT_ID || chat;
+
+async function attempt(name, fn) {
+  try {
+    const r = await fn();
+    log(`${r.ran ? 'ok  ' : 'skip'} ${name}: ${r.ran ? plural(r.findings.length, 'finding') : r.info?.reason ?? 'could not run'}`);
+    return r;
+  } catch (err) {
+    log(`FAIL ${name}: ${err.message}`);
+    return { name, ran: false, findings: [], info: { reason: err.message }, failed: true };
+  }
+}
+
+log(`Project Watch - ${cfg.project} - ${now.toISOString()}${dryRun ? ' (dry run)' : ''}${digest ? ' (digest)' : ''}`);
+
+// Deploy first: it tells the media check which commit is live.
+const deploy = await attempt('deploy', () => checkDeploy(cfg, gh, now));
+const site = await attempt('site', () => checkSite(cfg));
+const media = site.info?.homeDown
+  // The site-down alert already covers this. Do not pile a second one on top,
+  // and do not close an open media alert on the strength of a dead site.
+  ? { name: 'media', ran: false, findings: [], info: { reason: 'skipped, the site is down' } }
+  : await attempt('media', () => checkMedia(cfg, { root, liveSha: deploy.info?.liveSha, headSha: deploy.info?.headSha }));
+if (site.info?.homeDown) log('skip media: the site is down');
+const ci = await attempt('ci', () => checkCi(cfg, gh));
+const sync = await attempt('sync', async () => checkSync(cfg, { root }));
+const deadlines = await attempt('deadlines', () => checkDeadlines(cfg, gh, now));
+const results = [deploy, site, media, ci, sync, deadlines];
+if (digest) results.push(await attempt('keys', () => checkKeys()));
+
+const findings = results.flatMap((r) => r.findings);
+
+// A live problem puts the nearest deadline at risk straight away.
+const next = deadlines.info?.next;
+if (next) {
+  for (const f of findings) {
+    if (f.level === 'critical') f.impact = `"${next.title}" (due ${prettyDate(next.dueYmd)}) is at risk until this is fixed.`;
+  }
+}
+
+const { events, threads, digestThread, ensureLabels } = await reconcile({
+  gh, cfg, findings, results, now, log,
+  compose: (f) => reword(f, cfg, { log }),
+});
+
+// ---- push ------------------------------------------------------------------
+const hour = hourInZone(now, cfg.timezone);
+const quiet = cfg.notify.quietHours;
+for (const e of events) {
+  if (e.type === 'opened' || e.type === 'updated') {
+    if (shouldPush(e.finding.level, hour, quiet)) await telegram.send(chat, `${e.text}\n${e.url}`);
+  } else if (e.type === 'reminder') {
+    await telegram.send(chat, `${cfg.project} - STILL NOT FIXED (${e.openFor})\n${e.finding.title}\nReply on the issue to stop reminders:\n${e.url}`);
+  } else if (e.type === 'escalated') {
+    await telegram.send(leadChat, `${cfg.project} - NO RESPONSE for ${e.openFor}\n${e.finding.title}\n${e.url}`);
+  } else if (e.type === 'resolved') {
+    if (shouldPush(e.level, hour, quiet)) await telegram.send(chat, `${cfg.project} - Resolved\n${e.title}\nIt was open for ${e.openFor}.\n${e.url}`);
+  }
+}
+
+// ---- digest ----------------------------------------------------------------
+if (digest) {
+  const lines = [`${cfg.project} - Daily digest, ${prettyDate(ymdInZone(now, cfg.timezone))}`, ''];
+
+  lines.push('Needs attention:');
+  if (!findings.length) lines.push('- Nothing. All checks pass.');
+  for (const f of [...findings].sort((a, b) => (a.level === 'critical' ? -1 : 1) - (b.level === 'critical' ? -1 : 1))) {
+    const t = threads[f.key];
+    lines.push(`- ${LEVEL_LABEL[f.level]}: ${f.title}${t?.number ? ` (#${t.number})` : ''}`);
+  }
+
+  lines.push('', 'Deadlines:');
+  const ms = deadlines.info?.milestones ?? [];
+  if (!deadlines.ran) lines.push('- Could not read milestones today.');
+  else if (!ms.length) lines.push('- No milestone has a due date yet. Add milestones with due dates on GitHub to get deadline warnings.');
+  for (const m of ms) {
+    const state =
+      m.status === 'done' ? 'no open tasks'
+      : m.daysLeft < 0 ? `OVERDUE by ${plural(-m.daysLeft, 'working day')}`
+      : m.status === 'slip' ? `will be late by ${plural(-m.slack, 'working day')}`
+      : m.status === 'risk' ? `at risk, ${plural(m.slack, 'spare day')}`
+      : `on track, ${plural(m.slack, 'spare day')}`;
+    lines.push(`- "${m.title}" - due ${prettyDate(m.dueYmd)} - ${plural(m.open, 'task')} open - ${state}`);
+  }
+  if (deadlines.info?.undated) lines.push(`- ${plural(deadlines.info.undated, 'milestone')} without a due date (not tracked).`);
+
+  lines.push('', 'Last 24 hours:');
+  const since = new Date(now - 24 * 3600 * 1000).toISOString();
+  try {
+    const commits = await gh.get(`/commits?sha=${cfg.defaultBranch}&since=${since}&per_page=100`);
+    lines.push(`- ${plural(commits.length, 'commit')} on ${cfg.defaultBranch}`);
+  } catch { /* the digest is still useful without this line */ }
+  if (deploy.ran) {
+    const n = deploy.info.recent.filter((d) => d.createdAt >= since).length;
+    lines.push(`- ${plural(n, 'production deploy')}; live version is ${(deploy.info.liveSha ?? 'unknown').slice(0, 7)}`);
+  }
+  if (site.ran && !site.info.homeDown) lines.push(`- Site is up (slowest check ${(site.info.slowestMs / 1000).toFixed(1)} s)`);
+  if (media.ran) lines.push(`- ${media.info.checked} media files checked, ${media.info.bad} broken`);
+
+  const skipped = results.filter((r) => !r.ran && r.name !== 'keys').map((r) => r.name);
+  if (skipped.length) lines.push('', `Could not run today: ${skipped.join(', ')}.`);
+
+  const text = lines.join('\n');
+  log('\n' + text + '\n');
+  const issue = await postDigest({ gh, cfg, text, digestThread, ensureLabels, now });
+  await telegram.send(chat, issue?.html_url && !issue.dryRun ? `${text}\n\n${issue.html_url}` : text);
+}
+
+log(`Done: ${plural(findings.length, 'finding')}, ${plural(events.length, 'change')}.`);
+for (const f of findings) log(`  [${f.level}] ${f.title}`);
+
+// A red run in the Actions tab means the watcher itself is broken, which is
+// worth knowing. One check failing to run is not that.
+if (results.every((r) => !r.ran)) {
+  log('Every check failed to run.');
+  process.exit(1);
+}

@@ -1,0 +1,66 @@
+{
+  "project": "KRC Pune",
+  "repo": "Fute-Services/krpune",
+  "defaultBranch": "main",
+  "siteUrl": "https://krc-pune.vercel.app",
+  "timezone": "Asia/Kolkata",
+
+  "people": {
+    "assignees": ["yogesh968"],
+    "lead": ""
+  },
+
+  "site": {
+    "attempts": 3,
+    "retryDelayMs": 5000,
+    "timeoutMs": 20000,
+    "slowMs": 8000,
+    "paths": [
+      { "path": "/", "contains": "id=\"root\"" },
+      { "path": "/sw.js", "contentType": "javascript" },
+      { "path": "/manifest.webmanifest" }
+    ]
+  },
+
+  "media": {
+    "manifest": "web/src/offline/mediaManifest.json",
+    "exactTypes": ["png", "jpg", "jpeg", "webp", "avif", "mp4", "webm"],
+    "pointerMaxBytes": 1024,
+    "concurrency": 8
+  },
+
+  "deploy": {
+    "environment": "Production",
+    "notLiveAfterMinutes": 30
+  },
+
+  "ci": {
+    "workflow": "web-checks.yml"
+  },
+
+  "sync": {
+    "a": "web/src",
+    "b": "desktop/src",
+    "baseline": "52608fd66e7344e18374d4d45478a1b1c382157f",
+    "ignore": ["chatbot/", "offline/", "components/pwa/", "components/chat/"]
+  },
+
+  "deadlines": {
+    "workingDays": [1, 2, 3, 4, 5],
+    "holidays": [],
+    "defaultEstimateDays": 1,
+    "atRiskSlack": 1
+  },
+
+  "notify": {
+    "criticalRepeatMinutes": 30,
+    "escalateAfterMinutes": 60,
+    "quietHours": { "from": 22, "to": 8 }
+  },
+
+  "ai": {
+    "endpoint": "https://api.groq.com/openai/v1/chat/completions",
+    "model": "openai/gpt-oss-120b",
+    "timeoutMs": 15000
+  }
+}

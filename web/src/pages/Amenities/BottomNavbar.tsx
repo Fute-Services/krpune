@@ -1,6 +1,10 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
+import { AnimatePresence, MotionConfig, motion } from 'framer-motion';
 import { ChevronUp } from 'lucide-react';
+
+const EASE_OUT = [0.22, 1, 0.36, 1] as const;
+const PILL_SPRING = { type: 'spring', stiffness: 420, damping: 34 } as const;
 
 interface VRLink {
   label: string;
@@ -15,6 +19,9 @@ interface NavbarProps {
 
 export default function BottomNavbar({ links, onSelect, activeUrl }: NavbarProps) {
   const [isOpen, setIsOpen] = useState(false);
+  // Each level page mounts its own bar, and two are on screen together during
+  // the route crossfade — a per-instance id keeps their highlights apart.
+  const pillId = useId();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -28,7 +35,7 @@ export default function BottomNavbar({ links, onSelect, activeUrl }: NavbarProps
   const currentLevel = levels.find(l => l.path === location.pathname)?.name || "Levels";
 
   return (
-    <>
+    <MotionConfig reducedMotion="user">
       {/* Responsive Container (Figma Auto-Layout Equivalent):
         - w-max: "Hug Contents" horizontally.
         - left-1/2 & -translate-x-1/2: Perfectly centers the hugging container.
@@ -39,30 +46,47 @@ export default function BottomNavbar({ links, onSelect, activeUrl }: NavbarProps
         {/* Level Switcher (Fixed width shrink-0 to protect its layout) */}
         <div className="relative flex-shrink-0">
           
-          {/* Dropdown Menu */}
+          {/* Dropdown Menu — rises out of the toggle, nearest item first. */}
+          <AnimatePresence>
           {isOpen && (
-            <div className="absolute bottom-[115%] left-0 w-[110px] md:w-[130px] lg:w-full flex flex-col gap-1 md:gap-1.5 lg:gap-2 animate-in fade-in slide-in-from-bottom-3 duration-300">
+            <motion.div
+              className="absolute bottom-[115%] left-0 w-[110px] md:w-[130px] lg:w-full flex flex-col gap-1 md:gap-1.5 lg:gap-2"
+              initial="closed"
+              animate="open"
+              exit="closed"
+              variants={{
+                open: { transition: { staggerChildren: 0.05, staggerDirection: -1 } },
+                closed: { transition: { staggerChildren: 0.03 } },
+              }}
+            >
               {levels.map((level) => (
-                <button
+                <motion.button
                   key={level.path}
+                  variants={{
+                    open: { opacity: 1, y: 0, transition: { duration: 0.3, ease: EASE_OUT } },
+                    closed: { opacity: 0, y: 12, transition: { duration: 0.15 } },
+                  }}
                   onClick={() => { navigate(level.path); setIsOpen(false); }}
                   className={`
                     px-2 py-1.5 text-[9px] md:px-3 md:py-2 md:text-[10px] lg:px-6 lg:py-3 lg:text-sm font-medium text-center
                     bg-[linear-gradient(179deg,rgba(16,92,168,0.16)_1.11%,rgba(6,36,66,0.57)_110.86%)]
                     backdrop-blur-[6.6px] rounded-[16px] md:rounded-[20px] lg:rounded-[25.163px]
-                    transition-all duration-200 hover:scale-105 active:scale-95
+                    border border-white/15 shadow-[0_8px_22px_rgba(2,12,28,0.4)]
+                    transition-[filter] duration-200 hover:brightness-125 active:brightness-90
                     ${location.pathname === level.path ? 'ring-1 ring-white/60' : ''}
                   `}
                 >
                   {level.name}
-                </button>
+                </motion.button>
               ))}
-            </div>
+            </motion.div>
           )}
+          </AnimatePresence>
 
           {/* Dropdown Toggle Button */}
           <button
             onClick={() => setIsOpen(!isOpen)}
+            aria-expanded={isOpen}
             className="
               h-[36px] px-2 min-w-[90px] gap-1
               md:h-[44px] md:px-4 md:min-w-[130px] md:gap-2
@@ -70,8 +94,9 @@ export default function BottomNavbar({ links, onSelect, activeUrl }: NavbarProps
               bg-[linear-gradient(179deg,rgba(16,92,168,0.16)_1.11%,rgba(6,36,66,0.57)_110.86%)]
               backdrop-blur-[6.6px] rounded-[16px] md:rounded-[20px] lg:rounded-[25.163px]
               flex items-center justify-between
-              text-white shadow-xl transition-all duration-300
-              hover:brightness-110
+              border border-white/15
+              text-white shadow-xl transition-[filter,transform] duration-300
+              hover:brightness-125 active:scale-[0.97]
             "
           >
             <span className="text-[9px] md:text-[11px] lg:text-sm font-semibold tracking-wide whitespace-nowrap">
@@ -90,6 +115,7 @@ export default function BottomNavbar({ links, onSelect, activeUrl }: NavbarProps
           h-[36px] px-1 gap-1
           md:h-[44px] md:px-1.5 md:gap-1.5
           lg:h-[55px] lg:px-2 lg:gap-2 
+          border border-white/15
           shadow-2xl bg-[linear-gradient(179deg,rgba(16,92,168,0.16)_1.11%,rgba(6,36,66,0.57)_110.86%)] 
           backdrop-blur-[6.17px] rounded-[16px] md:rounded-[20px] lg:rounded-[25.163px]"
         >
@@ -99,19 +125,26 @@ export default function BottomNavbar({ links, onSelect, activeUrl }: NavbarProps
               <button
                 key={index}
                 onClick={() => onSelect(link.url)}
+                aria-pressed={isActive}
                 className={`
+                  relative
                   px-2 py-1 text-[9px] 
                   md:px-3 md:py-1.5 md:text-[11px] 
                   lg:px-6 lg:py-3 lg:text-sm 
-                  font-medium transition-all duration-300 whitespace-nowrap flex-shrink-0 
+                  font-medium transition-colors duration-300 whitespace-nowrap flex-shrink-0 
                   rounded-[12px] md:rounded-[16px] lg:rounded-[21.35px]
-                  ${isActive
-                    ? 'bg-[rgba(16,92,168,0.50)] text-white'
-                    : 'text-white/80 hover:text-white lg:hover:opacity-100'
-                  }
+                  ${isActive ? 'text-white' : 'text-white/75 hover:text-white'}
                 `}
               >
-                {link.label}
+                {/* One shared highlight, so it slides to the chosen view. */}
+                {isActive && (
+                  <motion.span
+                    layoutId={pillId}
+                    transition={PILL_SPRING}
+                    className="absolute inset-0 rounded-[inherit] bg-[rgba(16,92,168,0.55)] border border-white/25 shadow-[inset_0_1px_0_rgba(255,255,255,0.3)]"
+                  />
+                )}
+                <span className="relative">{link.label}</span>
               </button>
             );
           })}
@@ -123,6 +156,6 @@ export default function BottomNavbar({ links, onSelect, activeUrl }: NavbarProps
         .scrollbar-hide::-webkit-scrollbar { display: none; }
         .scrollbar-hide { -ms-overflow-style: none; scrollbar-width: none; }
       `}</style>
-    </>
+    </MotionConfig>
   );
 }

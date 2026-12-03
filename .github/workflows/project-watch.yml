@@ -1,0 +1,82 @@
+name: Project Watch
+
+# Watches the live site, the deploys, the checks, the web/desktop copies and
+# the milestone deadlines, and opens a GitHub issue (plus a Telegram message,
+# when the secrets are set) for anything that needs doing. See watch/README.md.
+#
+# Scheduled workflows only run from the default branch, so nothing here does
+# anything until this file is on main.
+
+on:
+  schedule:
+    # Every 5 minutes. GitHub may start scheduled runs late when it is busy.
+    - cron: '*/5 * * * *'
+    # Daily digest at 09:30 India time (04:00 UTC).
+    - cron: '0 4 * * *'
+  # Check straight after a production deploy and after the web checks finish,
+  # instead of waiting for the next 5-minute tick.
+  deployment_status:
+  workflow_run:
+    workflows: ['Web checks']
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'What to run'
+        type: choice
+        options: [check, digest]
+        default: check
+      dry_run:
+        description: 'Print what would happen, change nothing'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  issues: write
+  actions: read
+  deployments: read
+
+# Two runs at once could open the same alert twice.
+concurrency:
+  group: project-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: github.event_name != 'deployment_status' || github.event.deployment.environment == 'Production'
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          # Full history for the web/desktop comparison, but no file contents:
+          # the repository holds hundreds of MB of images that this never reads.
+          fetch-depth: 0
+          filter: blob:none
+          lfs: false
+          # Only the watcher and the one manifest it reads are written to disk.
+          sparse-checkout: |
+            watch
+            web/src/offline/mediaManifest.json
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Run the watcher
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.WATCH_TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.WATCH_TELEGRAM_CHAT_ID }}
+          TELEGRAM_LEAD_CHAT_ID: ${{ secrets.WATCH_TELEGRAM_LEAD_CHAT_ID }}
+          GROQ_API_KEY: ${{ secrets.WATCH_GROQ_API_KEY }}
+          ELEVENLABS_API_KEY: ${{ secrets.WATCH_ELEVENLABS_API_KEY }}
+          MODE: ${{ (github.event.schedule == '0 4 * * *' && 'digest') || inputs.mode || 'check' }}
+          DRY_RUN: ${{ inputs.dry_run && '--dry-run' || '' }}
+        run: node watch/run.mjs $MODE $DRY_RUN

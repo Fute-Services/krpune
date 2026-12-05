@@ -42,6 +42,12 @@ never opened twice.
   run closes nothing.
 - **Daily digest**: 09:30 India time, as a new comment on one long-lived issue.
 
+**Team bell, web push and WhatsApp**: with `WATCH_INGEST_SECRET` set, every
+alert change and the digest also go to the team server (`api/` in this repo,
+on Vercel). It keeps the list behind the bell at `/team` and sends browser
+push and WhatsApp. See `api/README.md`. `WATCH_NOTIFY_URL` overrides the
+address, which defaults to `siteUrl` + `/api/watch/event`.
+
 Telegram is optional. With the two secrets below set, every alert also goes to
 a Telegram chat. At night (22:00 to 08:00) only critical alerts are pushed.
 
@@ -79,6 +85,7 @@ Working days, holidays and the thresholds are in `watch.config.json`.
 | `WATCH_TELEGRAM_LEAD_CHAT_ID` | where "nobody responded" goes; defaults to the chat above |
 | `WATCH_GROQ_API_KEY` | lets the AI reword alerts, and is checked daily |
 | `WATCH_ELEVENLABS_API_KEY` | checked daily |
+| `WATCH_INGEST_SECRET` | sends alerts to the team server (bell, web push, WhatsApp). Same value as in Vercel |
 
 Use keys made for the watcher, not the ones shipped in the web bundle.
 
@@ -119,5 +126,5 @@ config file.
 - Exact media sizes are only compared when the live site was built from the
   same commit as `main`. While a deploy is in flight only the LFS-pointer rule
   applies, so a half-finished deploy does not raise a false alarm.
-- Not built yet: the in-app notification bell and web push (they need a server
-  to hold push subscriptions), and WhatsApp.
+- The in-app bell, web push and WhatsApp live in `api/` (see `api/README.md`).
+  If that server is down, the GitHub issue and Telegram still go out.

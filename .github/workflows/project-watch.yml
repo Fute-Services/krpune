@@ -1,8 +1,9 @@
 name: Project Watch
 
 # Watches the live site, the deploys, the checks, the web/desktop copies and
-# the milestone deadlines, and opens a GitHub issue (plus a Telegram message,
-# when the secrets are set) for anything that needs doing. See watch/README.md.
+# the milestone deadlines, and opens a GitHub issue for anything that needs
+# doing. With the secrets set it also sends Telegram, and posts to the team
+# server (bell, web push, WhatsApp). See watch/README.md and api/README.md.
 #
 # Scheduled workflows only run from the default branch, so nothing here does
 # anything until this file is on main.
@@ -77,6 +78,8 @@ jobs:
           TELEGRAM_LEAD_CHAT_ID: ${{ secrets.WATCH_TELEGRAM_LEAD_CHAT_ID }}
           GROQ_API_KEY: ${{ secrets.WATCH_GROQ_API_KEY }}
           ELEVENLABS_API_KEY: ${{ secrets.WATCH_ELEVENLABS_API_KEY }}
+          # The team server: in-app bell, web push and WhatsApp (api/ in this repo).
+          WATCH_INGEST_SECRET: ${{ secrets.WATCH_INGEST_SECRET }}
           MODE: ${{ (github.event.schedule == '0 4 * * *' && 'digest') || inputs.mode || 'check' }}
           DRY_RUN: ${{ inputs.dry_run && '--dry-run' || '' }}
         run: node watch/run.mjs $MODE $DRY_RUN

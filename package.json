@@ -1,0 +1,6 @@
+{
+  "name": "krpune",
+  "private": true,
+  "description": "Repo root. The web app is in web/, the desktop app in desktop/. This file only marks api/ (Vercel functions) and the root scripts as ES modules; it has no dependencies.",
+  "type": "module"
+}

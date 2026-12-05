@@ -1,0 +1,96 @@
+/**
+ * One event from the watcher: store it for the bell, then push it to every
+ * subscribed browser and send it on WhatsApp.
+ *
+ * The watcher has already applied quiet hours and decided whether this event
+ * should interrupt anyone (`push`). The bell always gets it.
+ */
+import { sql } from './db.js';
+import { sendPush } from './webpush.js';
+import { whatsappConfig, recipientsFor, sendWhatsApp } from './whatsapp.js';
+
+const KINDS = ['opened', 'updated', 'reminder', 'escalated', 'resolved', 'digest', 'test'];
+const LEVELS = ['critical', 'action', 'info'];
+
+const clip = (s, n) => String(s ?? '').slice(0, n);
+
+export function normalizeEvent(input) {
+  const kind = KINDS.includes(input.kind) ? input.kind : null;
+  if (!kind) return { error: `kind must be one of: ${KINDS.join(', ')}` };
+  if (!input.title) return { error: 'title is required' };
+  const url = /^https:\/\//.test(String(input.url ?? '')) ? clip(input.url, 500) : null;
+  return {
+    event: {
+      key: clip(input.key || kind, 200),
+      kind,
+      level: LEVELS.includes(input.level) ? input.level : 'action',
+      title: clip(input.title, 300),
+      body: clip(input.body, 4000),
+      action: clip(input.action, 500),
+      url,
+      project: clip(input.project, 80),
+      push: input.push !== false,
+    },
+  };
+}
+
+async function logDelivery(notificationId, channel, target, r) {
+  await sql(
+    `INSERT INTO deliveries (notification_id, channel, target, ok, detail) VALUES ($1, $2, $3, $4, $5)`,
+    [notificationId, channel, target, r.ok, clip(r.detail ?? r.status, 200)],
+  ).catch(() => {});
+}
+
+export async function pushToAll(notificationId, event, { onlyEndpoint } = {}) {
+  const subs = onlyEndpoint
+    ? await sql(`SELECT endpoint, p256dh, auth FROM push_subscriptions WHERE endpoint = $1`, [onlyEndpoint])
+    : await sql(`SELECT endpoint, p256dh, auth FROM push_subscriptions`);
+  const data = {
+    id: notificationId,
+    title: event.title,
+    body: clip(event.action || event.body, 300),
+    level: event.level,
+    kind: event.kind,
+    tag: event.key,
+    url: `/team#n${notificationId}`,
+  };
+  let sent = 0;
+  await Promise.all(subs.map(async (s) => {
+    const r = await sendPush(s, data, { urgency: event.level === 'critical' ? 'high' : 'normal' });
+    if (r.ok) {
+      sent++;
+      await sql(`UPDATE push_subscriptions SET last_ok_at = now(), failures = 0 WHERE endpoint = $1`, [s.endpoint]);
+    } else if (r.gone) {
+      await sql(`DELETE FROM push_subscriptions WHERE endpoint = $1`, [s.endpoint]);
+    } else {
+      await sql(`UPDATE push_subscriptions SET failures = failures + 1 WHERE endpoint = $1`, [s.endpoint]);
+    }
+    await logDelivery(notificationId, 'push', new URL(s.endpoint).host, r);
+  }));
+  return { subscribers: subs.length, sent };
+}
+
+export async function deliver(event) {
+  const [row] = await sql(
+    `INSERT INTO notifications (key, kind, level, title, body, url) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+    [event.key, event.kind, event.level, event.title, event.body, event.url],
+  );
+  const id = Number(row.id);
+  const result = { id, push: null, whatsapp: null };
+  if (!event.push) return result;
+
+  result.push = await pushToAll(id, event);
+
+  const wa = whatsappConfig();
+  if (wa) {
+    const targets = recipientsFor(event, wa.recipients);
+    let sent = 0;
+    for (const t of targets) {
+      const r = await sendWhatsApp(wa, t.to, event);
+      if (r.ok) sent++;
+      await logDelivery(id, 'whatsapp', `…${t.to.slice(-4)}`, r);
+    }
+    result.whatsapp = { recipients: targets.length, sent };
+  }
+  return result;
+}

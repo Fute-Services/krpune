@@ -73,6 +73,9 @@ export default defineConfig({
         clientsClaim: true,
         // Hash routing means every navigation resolves to the same document.
         navigateFallback: '/index.html',
+        // The team alerts page (team.html) and the server routes are not part
+        // of the kiosk app: never answer them with the kiosk shell.
+        navigateFallbackDenylist: [/^\/team/, /^\/api\//],
 
         runtimeCaching: [
           {
@@ -99,7 +102,33 @@ export default defineConfig({
         ],
       },
     }),
+    // VitePWA adds the kiosk's manifest link to every page. team.html has its
+    // own (team.webmanifest), so "Add to Home Screen" there must not install
+    // the kiosk. enforce + order 'post' and its place after VitePWA make it run last.
+    {
+      name: 'team-page-own-manifest',
+      enforce: 'post',
+      apply: 'build',
+      transformIndexHtml: {
+        order: 'post',
+        handler(html, ctx) {
+          if (!ctx.path.endsWith('team.html')) return html
+          return html.replace(/<link rel="manifest" href="\/manifest\.webmanifest"[^>]*>/, '')
+        },
+      },
+    },
   ],
+
+  // Two pages: the kiosk app, and the team alerts page (team.html), which is
+  // a separate entry so nothing of it loads in the kiosk. See api/README.md.
+  build: {
+    rollupOptions: {
+      input: {
+        main: fileURLToPath(new URL('./index.html', import.meta.url)),
+        team: fileURLToPath(new URL('./team.html', import.meta.url)),
+      },
+    },
+  },
 
   resolve: {
     alias: {

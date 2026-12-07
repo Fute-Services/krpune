@@ -6,7 +6,11 @@
   "framework": null,
   "rewrites": [
     {
-      "source": "/((?!media/|assets/|icons/|vendor/|VR/|sw\\.js|workbox-.*|manifest\\.webmanifest|logo\\.png|login-hero\\.jpg).*)",
+      "source": "/team",
+      "destination": "/team.html"
+    },
+    {
+      "source": "/((?!api/|team|media/|assets/|icons/|vendor/|VR/|sw\\.js|workbox-.*|manifest\\.webmanifest|logo\\.png|login-hero\\.jpg).*)",
       "destination": "/index.html"
     }
   ],

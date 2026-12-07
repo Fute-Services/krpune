@@ -16,7 +16,7 @@ import { createGitHub } from './lib/github.mjs';
 import { checkSite, checkMedia, checkDeploy, checkCi, checkSync, checkDeadlines, checkKeys } from './lib/checks.mjs';
 import { reconcile, postDigest } from './lib/threads.mjs';
 import { reword, LEVEL_LABEL } from './lib/message.mjs';
-import { createTelegram, shouldPush } from './lib/notify.mjs';
+import { createTelegram, shouldPush, createServerNotifier, toServerEvent } from './lib/notify.mjs';
 import { hourInZone, ymdInZone, prettyDate, plural } from './lib/deadline.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -31,6 +31,11 @@ const cfg = JSON.parse(readFileSync(process.env.WATCH_CONFIG || path.join(here, 
 const now = new Date();
 const gh = createGitHub({ repo: cfg.repo, token: process.env.GITHUB_TOKEN, dryRun, log });
 const telegram = createTelegram({ dryRun, log });
+// The team server (bell, web push, WhatsApp). Defaults to this site's /api.
+const server = createServerNotifier({
+  url: process.env.WATCH_NOTIFY_URL || `${cfg.siteUrl}/api/watch/event`,
+  dryRun, log,
+});
 const chat = process.env.TELEGRAM_CHAT_ID;
 const leadChat = process.env.TELEGRAM_LEAD_CHAT_ID || chat;
 
@@ -90,6 +95,11 @@ for (const e of events) {
   } else if (e.type === 'resolved') {
     if (shouldPush(e.level, hour, quiet)) await telegram.send(chat, `${cfg.project} - Resolved\n${e.title}\nIt was open for ${e.openFor}.\n${e.url}`);
   }
+  // Reminders and escalations only happen for critical alerts, which always
+  // push. Everything else follows the quiet-hours rule.
+  const level = e.finding?.level ?? e.level;
+  const push = e.type === 'reminder' || e.type === 'escalated' || shouldPush(level, hour, quiet);
+  await server.send(toServerEvent(e, cfg, push));
 }
 
 // ---- digest ----------------------------------------------------------------
@@ -138,6 +148,13 @@ if (digest) {
   log('\n' + text + '\n');
   const issue = await postDigest({ gh, cfg, text, digestThread, ensureLabels, now });
   await telegram.send(chat, issue?.html_url && !issue.dryRun ? `${text}\n\n${issue.html_url}` : text);
+  await server.send({
+    project: cfg.project, key: 'digest', kind: 'digest', level: 'info',
+    title: `Daily digest, ${prettyDate(ymdInZone(now, cfg.timezone))}`,
+    body: lines.slice(2).join('\n'),
+    url: issue?.html_url && !issue.dryRun ? issue.html_url : undefined,
+    push: true,
+  });
 }
 
 log(`Done: ${plural(findings.length, 'finding')}, ${plural(events.length, 'change')}.`);

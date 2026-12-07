@@ -1,0 +1,143 @@
+// Tests for the team notifications server (api/). No network, no database.
+//   node --test test/api.test.mjs
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createECDH, createDecipheriv, createPublicKey, hkdfSync, randomBytes, verify } from 'node:crypto';
+import { encrypt, generateVapidKeys, sendPush } from '../api/_lib/webpush.js';
+import { issueToken, verifyToken, sameSecret } from '../api/_lib/auth.js';
+import { parseRecipients, recipientsFor, templateParams, cleanParam } from '../api/_lib/whatsapp.js';
+import { normalizeEvent } from '../api/_lib/deliver.js';
+import { toServerEvent } from '../watch/lib/notify.mjs';
+
+process.env.TEAM_SESSION_SECRET = 'x'.repeat(40);
+
+/** The browser's side of RFC 8291, to check what encrypt() produces. */
+function decrypt(body, ua, authSecret) {
+  const salt = body.subarray(0, 16);
+  const idlen = body[20];
+  const asPublic = body.subarray(21, 21 + idlen);
+  const sealed = body.subarray(21 + idlen);
+  const shared = ua.computeSecret(asPublic);
+  const info = Buffer.concat([Buffer.from('WebPush: info\0'), ua.getPublicKey(), asPublic]);
+  const ikm = Buffer.from(hkdfSync('sha256', shared, authSecret, info, 32));
+  const cek = Buffer.from(hkdfSync('sha256', ikm, salt, Buffer.from('Content-Encoding: aes128gcm\0'), 16));
+  const nonce = Buffer.from(hkdfSync('sha256', ikm, salt, Buffer.from('Content-Encoding: nonce\0'), 12));
+  const d = createDecipheriv('aes-128-gcm', cek, nonce);
+  d.setAuthTag(sealed.subarray(-16));
+  const plain = Buffer.concat([d.update(sealed.subarray(0, -16)), d.final()]);
+  assert.equal(plain.at(-1), 2, 'last-record delimiter');
+  return plain.subarray(0, -1).toString();
+}
+
+test('web push: the payload decrypts on the browser side', () => {
+  const ua = createECDH('prime256v1');
+  ua.generateKeys();
+  const auth = randomBytes(16);
+  const msg = JSON.stringify({ title: 'Site down', body: 'हिंदी ✓' });
+  const body = encrypt(msg, { p256dh: ua.getPublicKey().toString('base64url'), auth: auth.toString('base64url') });
+  assert.equal(body.readUInt32BE(16), 4096);
+  assert.equal(decrypt(body, ua, auth), msg);
+});
+
+test('web push: the VAPID header is a valid ES256 JWT for the push service', async () => {
+  const keys = generateVapidKeys();
+  Object.assign(process.env, { VAPID_PUBLIC_KEY: keys.publicKey, VAPID_PRIVATE_KEY: keys.privateKey, VAPID_SUBJECT: 'mailto:t@example.com' });
+  const ua = createECDH('prime256v1');
+  ua.generateKeys();
+  let seen;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => { seen = { url, init }; return new Response(null, { status: 201 }); };
+  try {
+    const r = await sendPush(
+      { endpoint: 'https://fcm.googleapis.com/fcm/send/abc', p256dh: ua.getPublicKey().toString('base64url'), auth: randomBytes(16).toString('base64url') },
+      { title: 't' },
+      { urgency: 'high' },
+    );
+    assert.equal(r.ok, true);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  const h = seen.init.headers;
+  assert.equal(h.Urgency, 'high');
+  assert.equal(h['Content-Encoding'], 'aes128gcm');
+  const [, jwt, k] = /^vapid t=([^,]+), k=(.+)$/.exec(h.Authorization);
+  assert.equal(k, keys.publicKey);
+  const [hdr, claims, sig] = jwt.split('.');
+  const c = JSON.parse(Buffer.from(claims, 'base64url'));
+  assert.equal(c.aud, 'https://fcm.googleapis.com');
+  assert.equal(c.sub, 'mailto:t@example.com');
+  const pub = Buffer.from(keys.publicKey, 'base64url');
+  const key = createPublicKey({ key: { kty: 'EC', crv: 'P-256', x: pub.subarray(1, 33).toString('base64url'), y: pub.subarray(33).toString('base64url') }, format: 'jwk' });
+  assert.ok(verify('sha256', Buffer.from(`${hdr}.${claims}`), { key, dsaEncoding: 'ieee-p1363' }, Buffer.from(sig, 'base64url')));
+});
+
+test('web push: a dropped subscription is reported as gone', async () => {
+  const ua = createECDH('prime256v1');
+  ua.generateKeys();
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response('gone', { status: 410 });
+  try {
+    const r = await sendPush({ endpoint: 'https://push.example/x', p256dh: ua.getPublicKey().toString('base64url'), auth: randomBytes(16).toString('base64url') }, {});
+    assert.deepEqual([r.ok, r.gone], [false, true]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('team token: valid until it expires, and cannot be forged', () => {
+  const now = Date.parse('2026-12-04T10:00:00Z');
+  const { token } = issueToken(now);
+  assert.equal(verifyToken(token, now + 1000), true);
+  assert.equal(verifyToken(token, now + 31 * 24 * 3600 * 1000), false);
+  const [payload, sig] = token.split('.');
+  const later = Buffer.from(JSON.stringify({ exp: now + 999 * 24 * 3600 * 1000 })).toString('base64url');
+  assert.equal(verifyToken(`${later}.${sig}`, now), false);
+  assert.equal(verifyToken(`${payload}.`, now), false);
+  assert.equal(verifyToken('', now), false);
+});
+
+test('secrets compare equal only when equal', () => {
+  assert.equal(sameSecret('123456', '123456'), true);
+  assert.equal(sameSecret('123456', '123457'), false);
+  assert.equal(sameSecret('1234', '123456'), false);
+});
+
+test('whatsapp: recipients and who gets what', () => {
+  const r = parseRecipients('+91 98123 45678:all, +919800000000:critical,+919811111111:lead, 123:all, +919822222222:bogus');
+  assert.deepEqual(r.map((x) => x.to), ['919812345678', '919800000000', '919811111111', '919822222222']);
+  assert.equal(r[3].mode, 'all');
+  const to = (e) => recipientsFor(e, r).map((x) => x.to.slice(-1));
+  assert.deepEqual(to({ kind: 'opened', level: 'critical' }), ['8', '0', '1', '2']);
+  assert.deepEqual(to({ kind: 'opened', level: 'action' }), ['8', '2']);
+  assert.deepEqual(to({ kind: 'escalated', level: 'critical' }), ['1']);
+  assert.deepEqual(to({ kind: 'digest', level: 'info' }), []);
+});
+
+test('whatsapp: template values have no newlines and stay short', () => {
+  assert.equal(cleanParam('a\nb\t\tc     d'), 'a b c d');
+  assert.equal(cleanParam(''), '-');
+  assert.equal(cleanParam('x'.repeat(400), 300).length, 300);
+  const p = templateParams({ project: 'KRC Pune', kind: 'reminder', level: 'critical', title: 'Site down', action: 'Redeploy\nnow', url: 'https://github.com/x/1' });
+  assert.deepEqual(p, ['KRC Pune - Critical (Still not fixed)', 'Site down', 'Redeploy now', 'https://github.com/x/1']);
+});
+
+test('events from the watcher are checked', () => {
+  assert.match(normalizeEvent({ kind: 'nope', title: 'x' }).error, /kind/);
+  assert.match(normalizeEvent({ kind: 'opened' }).error, /title/);
+  const { event } = normalizeEvent({ kind: 'opened', title: 'T', level: 'weird', url: 'javascript:alert(1)', push: false });
+  assert.deepEqual([event.level, event.url, event.push], ['action', null, false]);
+});
+
+test('watcher events map onto server events', () => {
+  const cfg = { project: 'KRC Pune' };
+  const finding = { key: 'site:/', level: 'critical', title: 'Site is down', todo: 'Check Vercel' };
+  const opened = toServerEvent({ type: 'opened', finding, url: 'https://github.com/i/1', text: 'KRC Pune - URGENT\nSite is down\n\nIt failed.\nDo this: Check Vercel\nOwner: web' }, cfg, true);
+  assert.deepEqual(
+    [opened.kind, opened.key, opened.level, opened.body, opened.action, opened.push],
+    ['opened', 'site:/', 'critical', 'It failed.\nDo this: Check Vercel\nOwner: web', 'Check Vercel', true],
+  );
+  const resolved = toServerEvent({ type: 'resolved', key: 'site:/', title: 'Site is down', level: 'critical', url: 'u', openFor: '20 min' }, cfg, false);
+  assert.deepEqual([resolved.kind, resolved.key, resolved.push], ['resolved', 'site:/', false]);
+  assert.equal(normalizeEvent(opened).error, undefined);
+  assert.equal(normalizeEvent(resolved).error, undefined);
+});

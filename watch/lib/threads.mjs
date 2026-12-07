@@ -163,7 +163,7 @@ export async function reconcile({ gh, cfg, findings, results, now, compose, log 
     const openFor = prettyDuration(nowMs - Date.parse(state.opened));
     await comment(issue.number, `**Resolved.** The check passes again. This was open for ${openFor}.`, `comment resolved on #${issue.number}`);
     await gh.write('PATCH', `/issues/${issue.number}`, { state: 'closed', state_reason: 'completed' }, `close #${issue.number}`);
-    events.push({ type: 'resolved', title: issue.title.replace(/^\[Watch\]\s*/, ''), level: state.level, url: issue.html_url, openFor });
+    events.push({ type: 'resolved', key, title: issue.title.replace(/^\[Watch\]\s*/, ''), level: state.level, url: issue.html_url, openFor });
     log(`  resolved: ${issue.title}`);
   }
 

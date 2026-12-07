@@ -1,0 +1,137 @@
+# Team notifications server
+
+Takes every alert from Project Watch (`watch/`) and gets it to the team three
+ways:
+
+- **In-app bell**: `/team`, a page behind the team PIN that lists every alert,
+  with an unread count. It is a separate page from the kiosk app
+  (`web/team.html`), so kiosk visitors never see it.
+- **Web push**: phone, tablet or computer notifications, even with the page
+  closed.
+- **WhatsApp**: through Meta's WhatsApp Cloud API.
+
+These are Vercel Functions in the same project as the site, with no
+dependencies (plain Node, `node:crypto`). Data is kept in Neon Postgres. The
+tables are created on first use.
+
+```
+watch/run.mjs (GitHub Actions)
+   │  POST /api/watch/event   (Bearer WATCH_INGEST_SECRET)
+   ▼
+api/watch/event.js ── save ──► Neon: notifications
+   │ if push allowed (quiet hours are decided by the watcher)
+   ├──► every push subscription (web push, VAPID)
+   └──► WhatsApp numbers by level (template message)
+
+/team page ──► api/team/login.js          PIN -> 30-day token
+           ──► api/team/notifications.js  the bell's list
+           ──► api/team/push.js           subscribe / unsubscribe / test
+```
+
+## Who gets what
+
+| Event | Bell | Push | WhatsApp |
+|---|---|---|---|
+| Critical alert opened, updated, or repeated every 30 min | yes | yes, any hour | everyone listed |
+| Action alert opened or updated | yes | yes, except 22:00–08:00 | `all` numbers, except 22:00–08:00 |
+| No response for 1 hour | yes | yes | `lead` numbers |
+| Resolved | yes | yes, except at night unless critical | as for the alert's level |
+| Daily digest, 09:30 | yes | yes | no (too long for a template) |
+
+## Setup
+
+### 1. Database
+Vercel → the project → **Storage** → **Create Database** → **Neon** → connect it
+to the project. This adds `DATABASE_URL`.
+
+### 2. Secrets
+Run once, then paste the output into Vercel → Settings → Environment Variables
+(Production):
+
+```bash
+node scripts/team-keys.mjs
+```
+
+| Variable | What |
+|---|---|
+| `TEAM_PIN` | the PIN for `/team`. Use 6+ digits. Eight wrong tries lock that IP out for 15 minutes. |
+| `TEAM_SESSION_SECRET` | from the script. Changing it signs everyone out. |
+| `WATCH_INGEST_SECRET` | from the script. **Also add it to GitHub** → Settings → Secrets and variables → Actions, with the same name and value. |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | from the script. Changing them breaks every existing push subscription. |
+| `VAPID_SUBJECT` | `mailto:` plus a team email address. Push services contact this address if something goes wrong. |
+
+Redeploy after adding variables.
+
+### 3. Turn on push on each device
+Open `https://krc-pune.vercel.app/team`, enter the PIN, then tap **Turn on**
+and **Test**.
+- Android, Windows, Mac: works in Chrome, Edge and Firefox. Safari on Mac also works.
+- iPhone and iPad (iOS 16.4+): Safari → Share → **Add to Home Screen**, then
+  open **KRC Alerts** from the Home Screen and turn it on there. Apple allows
+  push only for Home Screen apps.
+
+### 4. WhatsApp (Meta Cloud API)
+1. Create a Meta Business account (business.facebook.com) and complete
+   business verification.
+2. At developers.facebook.com create an app (type Business) and add the
+   **WhatsApp** product. Add a phone number that is not used in any WhatsApp
+   app, and verify it.
+3. In WhatsApp Manager → Message templates, create this template:
+   - Name: `project_watch_alert` · Category: **Utility** · Language: English (`en`)
+   - Body:
+     ```
+     Project Watch alert: {{1}}
+     Problem: {{2}}
+     What to do: {{3}}
+     Details: {{4}}
+     Please reply on the GitHub issue once you are on it.
+     ```
+   - Sample values: `KRC Pune - Critical` / `The live site is down` /
+     `Check the latest Vercel deploy` / `https://github.com/Fute-Services/krpune/issues/1`
+4. Create a System User (Business settings → Users → System users), give it
+   the app and the WhatsApp account, and generate a **permanent token** with
+   `whatsapp_business_messaging`.
+5. Add to Vercel:
+
+| Variable | What |
+|---|---|
+| `WHATSAPP_TOKEN` | the permanent token |
+| `WHATSAPP_PHONE_NUMBER_ID` | from the WhatsApp → API Setup page (not the phone number itself) |
+| `WHATSAPP_RECIPIENTS` | `+919812345678:all,+919800000000:critical,+919811111111:lead` |
+| `WHATSAPP_TEMPLATE` | optional, default `project_watch_alert` |
+| `WHATSAPP_TEMPLATE_LANG` | optional, default `en` |
+| `WHATSAPP_API_VERSION` | optional, default `v23.0` |
+
+`all` gets every alert that is pushed, `critical` gets critical alerts only,
+and `lead` gets critical alerts plus "no response". Each message costs a
+small per-message fee from Meta (utility category).
+
+## Checking it
+
+```bash
+node --test test/api.test.mjs                  # encryption, tokens, routing rules
+node watch/run.mjs --dry-run                   # shows "would send to the team server"
+```
+
+To send a real event by hand:
+
+```bash
+curl -X POST https://krc-pune.vercel.app/api/watch/event \
+  -H "Authorization: Bearer $WATCH_INGEST_SECRET" -H "Content-Type: application/json" \
+  -d '{"kind":"opened","level":"action","title":"Test alert","body":"Sent by hand.","project":"KRC Pune"}'
+```
+
+The answer says how many devices and WhatsApp numbers it reached. Every
+attempt is logged in the `deliveries` table.
+
+## Notes
+
+- Nothing secret ships to the browser. The PIN, the tokens and every key stay
+  in server environment variables. The kiosk's `VITE_` keys are a different
+  matter (see `web/.env.example`).
+- The `/team` worker (`web/public/team-sw.js`, scope `/team`) is separate from
+  the kiosk's offline worker (`sw.js`) and has no fetch handler, so it cannot
+  affect the kiosk or its caches.
+- When a browser drops a subscription (HTTP 404 or 410 from the push service),
+  the server deletes it.
+- Desktop (Electron) is not involved. `web/src/team/` exists only in web/.

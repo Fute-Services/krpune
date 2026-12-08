@@ -54,6 +54,7 @@
 
   "notify": {
     "criticalRepeatMinutes": 30,
+    "digestAt": "09:30",
     "escalateAfterMinutes": 60,
     "quietHours": { "from": 22, "to": 8 }
   },

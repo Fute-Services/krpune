@@ -10,10 +10,10 @@ name: Project Watch
 
 on:
   schedule:
-    # Every 5 minutes. GitHub may start scheduled runs late when it is busy.
-    - cron: '*/5 * * * *'
-    # Daily digest at 09:30 India time (04:00 UTC).
-    - cron: '0 4 * * *'
+    # Every 5 minutes, at :02, :07, :12 and so on. GitHub is busiest on the
+    # hour and delays or drops runs then, so this keeps clear of :00.
+    # The daily digest has no cron: the first run after 09:30 India time posts it.
+    - cron: '2-59/5 * * * *'
   # Check straight after a production deploy and after the web checks finish,
   # instead of waiting for the next 5-minute tick.
   deployment_status:
@@ -80,6 +80,6 @@ jobs:
           ELEVENLABS_API_KEY: ${{ secrets.WATCH_ELEVENLABS_API_KEY }}
           # The team server: in-app bell, web push and WhatsApp (api/ in this repo).
           WATCH_INGEST_SECRET: ${{ secrets.WATCH_INGEST_SECRET }}
-          MODE: ${{ (github.event.schedule == '0 4 * * *' && 'digest') || inputs.mode || 'check' }}
+          MODE: ${{ inputs.mode || 'check' }}
           DRY_RUN: ${{ inputs.dry_run && '--dry-run' || '' }}
         run: node watch/run.mjs $MODE $DRY_RUN

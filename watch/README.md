@@ -40,7 +40,9 @@ never opened twice.
 - **Fixed**: the issue gets a "Resolved" comment and is closed by the watcher.
   An issue is only closed when its check ran and passed; a check that could not
   run closes nothing.
-- **Daily digest**: 09:30 India time, as a new comment on one long-lived issue.
+- **Daily digest**: the first run after 09:30 India time (`notify.digestAt`),
+  as a new comment on one long-lived issue. It has no cron of its own, so a
+  late or dropped GitHub run cannot push it hours back.
 
 **Team bell, web push and WhatsApp**: with `WATCH_INGEST_SECRET` set, every
 alert change and the digest also go to the team server (`api/` in this repo,

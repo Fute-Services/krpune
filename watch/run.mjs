@@ -23,7 +23,6 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '..');
 const args = process.argv.slice(2);
 const dryRun = args.includes('--dry-run');
-const digest = args.includes('digest');
 const log = console.log;
 
 // WATCH_CONFIG lets the same code watch another project, or a test config.
@@ -49,6 +48,28 @@ async function attempt(name, fn) {
     return { name, ran: false, findings: [], info: { reason: err.message }, failed: true };
   }
 }
+
+// GitHub often starts or drops scheduled runs hours late, so the digest has no
+// cron of its own: the first run after digestAt each day posts it, unless one
+// is already on the digest issue for today. `digest` on the command line forces it.
+async function digestDue() {
+  const [h, m] = (cfg.notify.digestAt ?? '09:30').split(':').map(Number);
+  const hm = new Intl.DateTimeFormat('en-GB', { timeZone: cfg.timezone, hour: '2-digit', minute: '2-digit', hour12: false })
+    .format(now).split(':').map(Number);
+  if ((hm[0] % 24) * 60 + hm[1] < h * 60 + m) return false;
+  try {
+    const [issue] = await gh.get('/issues?labels=watch:digest&state=open&per_page=1');
+    if (!issue) return true;
+    const since = new Date(now.getTime() - 26 * 3600e3).toISOString();
+    const comments = await gh.get(`/issues/${issue.number}/comments?since=${since}&per_page=100`);
+    const today = ymdInZone(now, cfg.timezone);
+    return !comments.some((c) => c.body?.includes('Daily digest') && ymdInZone(new Date(c.created_at), cfg.timezone) === today);
+  } catch (err) {
+    log(`skip digest: could not tell if today's was posted (${err.message})`);
+    return false;
+  }
+}
+const digest = args.includes('digest') || await digestDue();
 
 log(`Project Watch - ${cfg.project} - ${now.toISOString()}${dryRun ? ' (dry run)' : ''}${digest ? ' (digest)' : ''}`);
 

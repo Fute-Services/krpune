@@ -66,6 +66,8 @@ for (const file of files) {
   }
   if (bytes.length > MAX_BYTES) continue;
   if (bytes.includes(0)) continue; // binary
+  // A compressed PDF can have no NUL byte at all, yet it is still binary.
+  if (bytes.subarray(0, 5).toString('latin1') === '%PDF-') continue;
 
   const text = bytes.toString('utf8');
   const problems = [];

@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createECDH, createDecipheriv, createPublicKey, hkdfSync, randomBytes, verify } from 'node:crypto';
-import { encrypt, generateVapidKeys, sendPush } from '../api/_lib/webpush.js';
+import { encrypt, generateVapidKeys, sendPush, validSubscriptionKeys } from '../api/_lib/webpush.js';
 import { issueToken, verifyToken, sameSecret } from '../api/_lib/auth.js';
 import { parseRecipients, recipientsFor, templateParams, cleanParam } from '../api/_lib/whatsapp.js';
 import { normalizeEvent } from '../api/_lib/deliver.js';
@@ -94,6 +94,45 @@ test('team token: valid until it expires, and cannot be forged', () => {
   assert.equal(verifyToken(`${later}.${sig}`, now), false);
   assert.equal(verifyToken(`${payload}.`, now), false);
   assert.equal(verifyToken('', now), false);
+});
+
+test('web push: keys that are not a P-256 point are dropped, not thrown', async () => {
+  const realFetch = globalThis.fetch;
+  let called = false;
+  globalThis.fetch = async () => { called = true; return new Response(null, { status: 201 }); };
+  try {
+    const r = await sendPush({ endpoint: 'https://push.example/x', p256dh: 'not-a-key', auth: 'nope' }, {});
+    assert.deepEqual([r.ok, r.gone, called], [false, true, false]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('web push: subscription keys are checked before they are stored', () => {
+  const ua = createECDH('prime256v1');
+  ua.generateKeys();
+  const p256dh = ua.getPublicKey().toString('base64url');
+  const auth = randomBytes(16).toString('base64url');
+  assert.equal(validSubscriptionKeys({ p256dh, auth }), true);
+  assert.equal(validSubscriptionKeys({ p256dh, auth: randomBytes(8).toString('base64url') }), false);
+  assert.equal(validSubscriptionKeys({ p256dh: 'abc', auth }), false);
+  const offCurve = Buffer.alloc(65, 1); offCurve[0] = 4;
+  assert.equal(validSubscriptionKeys({ p256dh: offCurve.toString('base64url'), auth }), false);
+  assert.equal(validSubscriptionKeys(undefined), false);
+});
+
+test('team token: changing the PIN signs every device out', () => {
+  const now = Date.parse('2026-12-04T10:00:00Z');
+  const before = process.env.TEAM_PIN;
+  try {
+    process.env.TEAM_PIN = '111111';
+    const { token } = issueToken(now);
+    assert.equal(verifyToken(token, now), true);
+    process.env.TEAM_PIN = '222222';
+    assert.equal(verifyToken(token, now), false);
+  } finally {
+    if (before === undefined) delete process.env.TEAM_PIN; else process.env.TEAM_PIN = before;
+  }
 });
 
 test('secrets compare equal only when equal', () => {

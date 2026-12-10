@@ -47,7 +47,12 @@ jobs:
   watch:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    if: github.event_name != 'deployment_status' || github.event.deployment.environment == 'Production'
+    # For deploys, only a finished production deploy is worth a run: pending
+    # and in-progress statuses would only check the old version again.
+    if: >-
+      github.event_name != 'deployment_status' ||
+      (github.event.deployment.environment == 'Production' &&
+       contains(fromJSON('["success","failure","error"]'), github.event.deployment_status.state))
 
     steps:
       - name: Checkout

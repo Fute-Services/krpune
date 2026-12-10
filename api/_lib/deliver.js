@@ -55,17 +55,25 @@ export async function pushToAll(notificationId, event, { onlyEndpoint } = {}) {
     url: `/team#n${notificationId}`,
   };
   let sent = 0;
+  // One bad subscriber, or one failed bookkeeping query, must not stop the
+  // others or the WhatsApp messages that follow.
   await Promise.all(subs.map(async (s) => {
-    const r = await sendPush(s, data, { urgency: event.level === 'critical' ? 'high' : 'normal' });
-    if (r.ok) {
-      sent++;
-      await sql(`UPDATE push_subscriptions SET last_ok_at = now(), failures = 0 WHERE endpoint = $1`, [s.endpoint]);
-    } else if (r.gone) {
-      await sql(`DELETE FROM push_subscriptions WHERE endpoint = $1`, [s.endpoint]);
-    } else {
-      await sql(`UPDATE push_subscriptions SET failures = failures + 1 WHERE endpoint = $1`, [s.endpoint]);
+    let r;
+    try {
+      r = await sendPush(s, data, { urgency: event.level === 'critical' ? 'high' : 'normal' });
+    } catch (err) {
+      r = { ok: false, gone: false, status: 0, detail: err?.name ?? 'error' };
     }
-    await logDelivery(notificationId, 'push', new URL(s.endpoint).host, r);
+    if (r.ok) sent++;
+    const bookkeeping = r.ok
+      ? sql(`UPDATE push_subscriptions SET last_ok_at = now(), failures = 0 WHERE endpoint = $1`, [s.endpoint])
+      : r.gone
+        ? sql(`DELETE FROM push_subscriptions WHERE endpoint = $1`, [s.endpoint])
+        : sql(`UPDATE push_subscriptions SET failures = failures + 1 WHERE endpoint = $1`, [s.endpoint]);
+    await bookkeeping.catch((err) => console.error('push bookkeeping failed', err?.message));
+    let host = 'invalid';
+    try { host = new URL(s.endpoint).host; } catch { /* keep 'invalid' */ }
+    await logDelivery(notificationId, 'push', host, r);
   }));
   return { subscribers: subs.length, sent };
 }
@@ -86,7 +94,7 @@ export async function deliver(event) {
     const targets = recipientsFor(event, wa.recipients);
     let sent = 0;
     for (const t of targets) {
-      const r = await sendWhatsApp(wa, t.to, event);
+      const r = await sendWhatsApp(wa, t.to, event).catch((err) => ({ ok: false, status: 0, detail: err?.name ?? 'error' }));
       if (r.ok) sent++;
       await logDelivery(id, 'whatsapp', `…${t.to.slice(-4)}`, r);
     }

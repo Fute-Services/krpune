@@ -9,7 +9,7 @@ import { sql } from './db.js';
 import { sendPush } from './webpush.js';
 import { whatsappConfig, recipientsFor, sendWhatsApp } from './whatsapp.js';
 
-const KINDS = ['opened', 'updated', 'reminder', 'escalated', 'resolved', 'digest', 'test'];
+const KINDS = ['opened', 'updated', 'reminder', 'escalated', 'overdue', 'acknowledged', 'resolved', 'digest', 'test'];
 const LEVELS = ['critical', 'action', 'info'];
 
 const clip = (s, n) => String(s ?? '').slice(0, n);
@@ -80,8 +80,8 @@ export async function pushToAll(notificationId, event, { onlyEndpoint } = {}) {
 
 export async function deliver(event) {
   const [row] = await sql(
-    `INSERT INTO notifications (key, kind, level, title, body, url) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
-    [event.key, event.kind, event.level, event.title, event.body, event.url],
+    `INSERT INTO notifications (key, kind, level, title, body, url, project) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
+    [event.key, event.kind, event.level, event.title, event.body, event.url, event.project ?? ''],
   );
   const id = Number(row.id);
   const result = { id, push: null, whatsapp: null };

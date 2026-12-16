@@ -25,7 +25,9 @@ on:
       mode:
         description: 'What to run'
         type: choice
-        options: [check, digest]
+        # drill: a practice alert that shows reminders, acknowledgement,
+        # escalation and resolution (watch/lib/drill.mjs).
+        options: [check, digest, drill]
         default: check
       dry_run:
         description: 'Print what would happen, change nothing'

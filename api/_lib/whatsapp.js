@@ -39,8 +39,10 @@ export function parseRecipients(text = '') {
 
 /** Who should get this event. Digests stay out of WhatsApp: they are too long. */
 export function recipientsFor(event, recipients) {
-  if (event.kind === 'digest' || event.kind === 'test') return [];
+  if (event.kind === 'digest' || event.kind === 'test' || event.kind === 'acknowledged') return [];
+  // Nobody answered: the lead. Past its resolve-by time: the lead and the owners.
   if (event.kind === 'escalated') return recipients.filter((r) => r.mode === 'lead');
+  if (event.kind === 'overdue') return recipients.filter((r) => r.mode === 'lead' || r.mode === 'all');
   if (event.level === 'critical') return recipients;
   return recipients.filter((r) => r.mode === 'all');
 }
@@ -59,6 +61,7 @@ const KIND_LABEL = {
   updated: 'Updated',
   reminder: 'Still not fixed',
   escalated: 'No response',
+  overdue: 'Overdue',
   resolved: 'Resolved',
 };
 

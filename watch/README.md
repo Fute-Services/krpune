@@ -27,6 +27,38 @@ the notification rules are the ones in the plan.
 | `deadlines` | a milestone is at risk, will be late, or is overdue | action |
 | `keys` | the Groq or ElevenLabs key is rejected (daily, only if the secret is set) | action |
 
+## What every alert says
+
+| Field | Where it comes from |
+|---|---|
+| **Owner** | the check names a role (`Web developer`); `people.owners` maps it to GitHub users, who are assigned. Milestone alerts are owned by whoever has open tasks in the milestone. |
+| **Action** | the check's "Do this" line |
+| **Resolve by** | fixed when the alert opens: `resolveWithin.critical` (hours, round the clock) or `resolveWithin.action` (working days, by `endOfDay`). A milestone alert must be fixed by the milestone's own date. |
+| **Delivery impact** | what the problem costs on its own, plus the nearest milestone it threatens. With no milestone set it says so. |
+
+## Follow-up and acknowledgement
+
+Acknowledging an alert means a reply on its issue, the `watch:ack` label, or
+**I am on it** on the team dashboard (`/team`). A team-page acknowledgement is
+copied to the issue as a comment and the label on the next run.
+
+| | Critical | Action needed |
+|---|---|---|
+| Reminder | every 30 min until acknowledged | each morning (with the digest) until acknowledged |
+| No acknowledgement | the lead is told after 1 hour | stays in the morning reminder |
+| Past its resolve-by time | labelled `watch:overdue`, owners and lead told once | same, and the morning reminder continues even if acknowledged |
+| Fixed | closed with "Resolved", noting how late it was | same |
+
+### Showing it: the drill
+
+`node watch/run.mjs drill`, or Actions -> Project Watch -> Run workflow ->
+mode `drill`, opens a practice critical alert labelled `watch:drill`. On the
+following runs it reminds every 5 minutes, escalates to the lead after 10,
+turns overdue after 20 and resolves itself after 30 (`drill` in the config).
+It reaches every channel a real alert does. It needs runs every few minutes,
+so start the 5-minute trigger first (see "Running every 5 minutes"), or press
+Run workflow by hand between steps.
+
 ## Where the alerts go
 
 Each problem is **one GitHub issue** labelled `project-watch`. GitHub emails the
@@ -55,8 +87,17 @@ a Telegram chat. At night (22:00 to 08:00) only critical alerts are pushed.
 
 ## Deadlines
 
-Deadlines come from **GitHub milestones with a due date**. Tasks are the open
-issues in the milestone.
+The committed delivery dates are in `watch.config.json`:
+
+```json
+"milestones": [
+  { "title": "Client demo", "due": "2027-01-08", "description": "Walkthrough for the client" }
+]
+```
+
+Each run creates any that are missing as **GitHub milestones** and corrects
+their due date if someone changed it on GitHub; the config is the commitment.
+Tasks are the open issues filed in the milestone.
 
 ```
 slack = working days left (today and the due date both count)
@@ -99,6 +140,25 @@ Code decides whether there is an alert, its level, and the deadline impact. If
 numbers as the original, so it cannot change a size, a date or a commit. With no
 key the plain wording is used.
 
+## Running every 5 minutes
+
+GitHub's own schedule is best-effort. Measured in December 2026, the
+`*/5` schedule started only **1 to 4 runs a day**, not 288. So the team server
+has `/api/watch/tick`, which starts a run through `workflow_dispatch`; any
+timer calls it every 5 minutes:
+
+1. Create a fine-grained GitHub token: repository access to the watched
+   repositories, permission **Actions: read and write**. Nothing else.
+2. In Vercel add `GITHUB_DISPATCH_TOKEN` (that token), `CRON_SECRET` (a long
+   random string), and `WATCH_REPOS` if there is more than one repository.
+3. Point a timer at `https://krc-pune.vercel.app/api/watch/tick` every 5
+   minutes with the header `Authorization: Bearer <CRON_SECRET>`: Vercel Cron
+   on a Pro plan, or a free service such as cron-job.org. The caller holds
+   only the cron secret, which can do nothing but start a watcher run.
+
+The team dashboard shows when the watcher last ran and how many runs there
+were in 24 hours, so a stalled schedule is visible.
+
 ## Running it by hand
 
 ```bash
@@ -113,9 +173,19 @@ workflow" offers the same two modes and a dry-run switch.
 
 ## Using it for another project
 
-Copy `watch/` and the workflow, then edit `watch.config.json`: `project`,
-`repo`, `siteUrl`, the paths under `site`, the media manifest, and the `sync`
-folders. `WATCH_CONFIG=/path/to/config.json` points the watcher at a different
+No new code. In the new project's repository:
+
+1. Copy `watch/` and `.github/workflows/project-watch.yml`.
+2. Edit `watch.config.json`: `project` (the name shown on the dashboard),
+   `repo`, `siteUrl`, the paths under `site`, the media manifest, `people`
+   (owners and lead), `milestones`, and the `sync` folders (or remove the
+   `sync` block's folders if there is only one app).
+3. Add the `WATCH_INGEST_SECRET` repository secret (the same value as the
+   team server's), so its alerts land on the same `/team` dashboard, which
+   has a project filter.
+4. Add the repository to `WATCH_REPOS` in Vercel so the 5-minute tick starts it.
+
+`WATCH_CONFIG=/path/to/config.json` points the watcher at a different
 config file.
 
 ## Things to know

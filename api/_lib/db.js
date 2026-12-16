@@ -72,6 +72,63 @@ const SCHEMA = [
      at  TIMESTAMPTZ NOT NULL DEFAULT now()
    )`,
   `CREATE INDEX IF NOT EXISTS login_attempts_ip ON login_attempts (ip, at)`,
+  // Several projects share one server: each row says which it came from.
+  `ALTER TABLE notifications ADD COLUMN IF NOT EXISTS project TEXT NOT NULL DEFAULT ''`,
+  // The dashboard: every alert's owner, action, resolve-by time, impact and
+  // acknowledgement, kept up to date by the watcher on every run.
+  `CREATE TABLE IF NOT EXISTS watch_issues (
+     project           TEXT NOT NULL,
+     number            INT NOT NULL,
+     key               TEXT NOT NULL,
+     url               TEXT,
+     title             TEXT NOT NULL,
+     level             TEXT NOT NULL,
+     check_name        TEXT NOT NULL DEFAULT '',
+     owner             TEXT NOT NULL DEFAULT '',
+     assignees         TEXT NOT NULL DEFAULT '',
+     action            TEXT NOT NULL DEFAULT '',
+     impact            TEXT NOT NULL DEFAULT '',
+     what              TEXT NOT NULL DEFAULT '',
+     opened_at         TIMESTAMPTZ NOT NULL,
+     resolve_by        TIMESTAMPTZ,
+     resolved_at       TIMESTAMPTZ,
+     acked_by          TEXT,
+     acked_at          TIMESTAMPTZ,
+     ack_source        TEXT,
+     escalated         BOOLEAN NOT NULL DEFAULT false,
+     reminders         INT NOT NULL DEFAULT 0,
+     last_reminder_at  TIMESTAMPTZ,
+     drill             BOOLEAN NOT NULL DEFAULT false,
+     updated_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+     PRIMARY KEY (project, number)
+   )`,
+  `CREATE TABLE IF NOT EXISTS watch_milestones (
+     project     TEXT NOT NULL,
+     number      INT NOT NULL,
+     title       TEXT NOT NULL,
+     due         DATE NOT NULL,
+     url         TEXT,
+     open_tasks  INT NOT NULL DEFAULT 0,
+     work_days   REAL NOT NULL DEFAULT 0,
+     days_left   INT NOT NULL DEFAULT 0,
+     slack       REAL NOT NULL DEFAULT 0,
+     status      TEXT NOT NULL,
+     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+     PRIMARY KEY (project, number)
+   )`,
+  // One row per watcher run, so the dashboard can show that the watcher
+  // itself is alive and how often it really runs.
+  `CREATE TABLE IF NOT EXISTS watch_runs (
+     id         BIGSERIAL PRIMARY KEY,
+     project    TEXT NOT NULL,
+     repo       TEXT NOT NULL DEFAULT '',
+     site_url   TEXT NOT NULL DEFAULT '',
+     ran_at     TIMESTAMPTZ NOT NULL,
+     trigger    TEXT NOT NULL DEFAULT '',
+     checks     TEXT NOT NULL DEFAULT '[]',
+     milestones_configured INT NOT NULL DEFAULT 0
+   )`,
+  `CREATE INDEX IF NOT EXISTS watch_runs_project ON watch_runs (project, ran_at DESC)`,
 ];
 
 let ready = null;

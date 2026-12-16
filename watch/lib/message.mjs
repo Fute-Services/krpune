@@ -19,8 +19,9 @@ export function render(finding, cfg, wording = {}) {
     '',
     what,
     `Do this: ${todo}`,
-    `Owner: ${finding.owner}`,
+    `Owner: ${finding.ownerText ?? finding.owner}`,
   ];
+  if (finding.resolveByText) lines.push(`Resolve by: ${finding.resolveByText}`);
   if (finding.impact) lines.push(`Deadline impact: ${finding.impact}`);
   return lines.join('\n');
 }
@@ -33,8 +34,9 @@ export function renderIssue(finding, cfg, wording = {}) {
     what,
     '',
     `**Do this:** ${todo}`,
-    `**Owner:** ${finding.owner}`,
+    `**Owner:** ${finding.ownerText ?? finding.owner}`,
   ];
+  if (finding.resolveByText) lines.push(`**Resolve by:** ${finding.resolveByText}`);
   if (finding.impact) lines.push(`**Deadline impact:** ${finding.impact}`);
   if (finding.url) lines.push('', `Link: ${finding.url}`);
   return lines.join('\n');

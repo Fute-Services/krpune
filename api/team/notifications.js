@@ -15,8 +15,8 @@ export default route(['GET'], async (req, res) => {
   const before = Number(url.searchParams.get('before')) || null;
 
   const rows = before
-    ? await sql(`SELECT id, key, kind, level, title, body, url, created_at FROM notifications WHERE id < $1 ORDER BY id DESC LIMIT $2`, [before, limit])
-    : await sql(`SELECT id, key, kind, level, title, body, url, created_at FROM notifications ORDER BY id DESC LIMIT $1`, [limit]);
+    ? await sql(`SELECT id, key, kind, level, title, body, url, project, created_at FROM notifications WHERE id < $1 ORDER BY id DESC LIMIT $2`, [before, limit])
+    : await sql(`SELECT id, key, kind, level, title, body, url, project, created_at FROM notifications ORDER BY id DESC LIMIT $1`, [limit]);
 
   send(res, 200, {
     items: rows.map((r) => ({ ...r, id: Number(r.id), created_at: new Date(r.created_at).toISOString() })),

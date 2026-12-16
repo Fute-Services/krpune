@@ -7,8 +7,19 @@
 
   "people": {
     "assignees": ["yogesh968"],
-    "lead": ""
+    "lead": "",
+    "owners": {
+      "Web developer": ["yogesh968"]
+    }
   },
+
+  "resolveWithin": {
+    "critical": { "hours": 4 },
+    "action": { "workingDays": 2 },
+    "endOfDay": "18:00"
+  },
+
+  "milestones": [],
 
   "site": {
     "attempts": 3,
@@ -57,6 +68,13 @@
     "digestAt": "09:30",
     "escalateAfterMinutes": 60,
     "quietHours": { "from": 22, "to": 8 }
+  },
+
+  "drill": {
+    "repeatMinutes": 5,
+    "escalateAfterMinutes": 10,
+    "resolveWithinMinutes": 20,
+    "resolveAfterMinutes": 30
   },
 
   "ai": {

@@ -23,10 +23,24 @@ api/watch/event.js ── save ──► Neon: notifications
    ├──► every push subscription (web push, VAPID)
    └──► WhatsApp numbers by level (template message)
 
+watch/run.mjs ──► api/watch/state.js   GET: team-page acknowledgements to copy to GitHub
+                                      POST: every open alert, milestones, checks (each run)
+timer (5 min) ──► api/watch/tick.js    starts a watcher run via workflow_dispatch
+
 /team page ──► api/team/login.js          PIN -> 30-day token
+           ──► api/team/issues.js         the dashboard; "I am on it"
            ──► api/team/notifications.js  the bell's list
            ──► api/team/push.js           subscribe / unsubscribe / test
 ```
+
+## The dashboard
+
+`/team` opens on the dashboard: how many alerts are open, overdue, not
+acknowledged and resolved (30 days); each alert's owner, action, resolve-by
+time and delivery impact, with **I am on it**; the committed milestones; and
+when each project's watcher last ran. Several projects can report to the same
+server; the page then shows a project filter. Tables: `watch_issues`,
+`watch_milestones`, `watch_runs`, created on first use.
 
 ## Who gets what
 
@@ -35,6 +49,9 @@ api/watch/event.js ── save ──► Neon: notifications
 | Critical alert opened, updated, or repeated every 30 min | yes | yes, any hour | everyone listed |
 | Action alert opened or updated | yes | yes, except 22:00–08:00 | `all` numbers, except 22:00–08:00 |
 | No response for 1 hour | yes | yes | `lead` numbers |
+| Past its resolve-by time (overdue) | yes | yes, except at night unless critical | `lead` and `all` numbers |
+| Action item still open, each morning | yes | yes | `all` numbers |
+| Someone acknowledged it | yes | no | no |
 | Resolved | yes | yes, except at night unless critical | as for the alert's level |
 | Daily digest, 09:30 | yes | yes | no (too long for a template) |
 
@@ -59,6 +76,7 @@ node scripts/team-keys.mjs
 | `WATCH_INGEST_SECRET` | from the script. **Also add it to GitHub** → Settings → Secrets and variables → Actions, with the same name and value. |
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | from the script. Changing them breaks every existing push subscription. |
 | `VAPID_SUBJECT` | `mailto:` plus a team email address. Push services contact this address if something goes wrong. |
+| `GITHUB_DISPATCH_TOKEN`, `CRON_SECRET`, `WATCH_REPOS` | for the 5-minute trigger, `api/watch/tick.js`. See "Running every 5 minutes" in `watch/README.md`. |
 
 Redeploy after adding variables.
 

@@ -13,6 +13,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { milestoneStatus, prettyDate, plural, ymdInZone } from './deadline.mjs';
+import { zonedIso } from './accountability.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const short = (sha) => (sha ?? '').slice(0, 7);
@@ -90,6 +91,9 @@ export async function checkSite(cfg) {
       what: `${cfg.siteUrl} failed ${s.attempts} checks in a row: ${list}.` +
         (homeDown ? ' Visitors cannot open the app.' : ' The app may not install or work offline.'),
       todo: 'Open the site, then check the latest deployment in Vercel. If the last deploy broke it, roll back to the previous one.',
+      impact: homeDown
+        ? 'Visitors and the client cannot open the site, so no demo or handover can go ahead while it is down.'
+        : 'The app cannot be installed or used offline at the sales kiosk.',
       owner: 'Web developer',
       url: cfg.siteUrl,
     });
@@ -99,6 +103,7 @@ export async function checkSite(cfg) {
       title: 'The live site is slow',
       what: `${cfg.siteUrl} answered, but took more than ${Math.round(s.slowMs / 1000)} seconds on ${s.attempts} tries in a row.`,
       todo: 'Check Vercel status and the size of the last deploy.',
+      impact: 'Visitors wait on every page, and a client demo looks broken.',
       owner: 'Web developer',
       url: cfg.siteUrl,
     });
@@ -179,6 +184,7 @@ export async function checkMedia(cfg, { root, liveSha, headSha }) {
       todo: pointer
         ? 'The deploy shipped Git LFS pointer files instead of the real videos. Redeploy from GitHub (not the Vercel CLI) and check the "Git LFS" step in the build log.'
         : 'Redeploy from GitHub and check that the build regenerated the media manifest.',
+      impact: 'The site is not presentable to the client until the media is fixed.',
       owner: 'Web developer',
       url: cfg.siteUrl + bad[0].url,
     });
@@ -220,6 +226,7 @@ export async function checkDeploy(cfg, gh, now) {
       what: `The deploy of commit ${short(latest.sha)} started on ${prettyTime(latest.createdAt, tz)} and failed.` +
         (info.liveSha ? ` The live site is still on the older version ${short(info.liveSha)}, so the new changes are not visible.` : ' Nothing new is live.'),
       todo: 'Open the Vercel build log, fix the error and push again.',
+      impact: 'No finished work can reach the client until a deploy succeeds.',
       owner: 'Web developer',
       url: latest.url,
     });
@@ -232,6 +239,7 @@ export async function checkDeploy(cfg, gh, now) {
         title: 'The latest changes are not live',
         what: `Commit ${short(headSha)} ("${firstLine(head.commit.message)}") was pushed to ${cfg.defaultBranch} on ${prettyTime(pushedAt, tz)}, but the live site is still on ${short(info.liveSha)}. No deploy was started for it.`,
         todo: 'Check in Vercel why no deploy started, or redeploy by hand.',
+        impact: 'Work counted as done is not visible to the client.',
         owner: 'Web developer',
         url: `https://github.com/${cfg.repo}/commit/${headSha}`,
       });
@@ -254,7 +262,8 @@ export async function checkCi(cfg, gh) {
       title: `"${run.name}" is failing on ${cfg.defaultBranch}`,
       what: `The checks failed for commit ${short(run.head_sha)} ("${firstLine(run.head_commit?.message)}"). Typecheck, lint, build or the build verification did not pass.`,
       todo: 'Open the failed run, fix the first error and push. Until then a broken build can reach the live site.',
-      owner: run.head_commit?.author?.name || 'Web developer',
+      impact: 'Every change after this one ships unchecked, so a broken build can reach the client.',
+      owner: 'Web developer',
       url: run.html_url,
     });
   }
@@ -352,6 +361,7 @@ export function checkSync(cfg, { root }) {
       title: 'The web and desktop copies are out of sync',
       what: `${parts.join('. ')}. These files exist in both apps, and only one copy was changed.`,
       todo: 'Apply the same change to the other copy. If a file is meant to differ, add it to "sync.ignore" in watch/watch.config.json.',
+      impact: 'The Windows kiosk app would ship without these changes, so the two deliverables differ.',
       owner: 'Web developer',
       url: `https://github.com/${cfg.repo}/commits/${cfg.defaultBranch}`,
     });
@@ -380,8 +390,15 @@ export async function checkDeadlines(cfg, gh, now) {
     const due = prettyDate(dueYmd);
     const tasks = issues.slice(0, 5).map((i) => `#${i.number} ${firstLine(i.title)}`).join('; ');
     const more = issues.length > 5 ? `; and ${issues.length - 5} more` : '';
-    const owners = Object.keys(st.byOwner).map((o) => (o === 'unassigned' ? 'nobody yet' : o)).join(', ');
-    const base = { check: 'deadlines', key: `milestone:${m.number}`, level: 'action', owner: owners, url: m.html_url };
+    const logins = Object.keys(st.byOwner).filter((o) => o !== 'unassigned');
+    const base = {
+      check: 'deadlines', key: `milestone:${m.number}`, level: 'action', url: m.html_url,
+      owner: 'Milestone task owners',
+      // The people with open tasks in it. With nobody assigned, the lead owns it.
+      ownerLogins: logins.length ? logins : [cfg.people?.lead || cfg.people?.assignees?.[0]].filter(Boolean),
+      // A milestone has to be back on track by its own due date.
+      resolveBy: zonedIso(dueYmd, ...(cfg.resolveWithin?.endOfDay ?? '18:00').split(':').map(Number), cfg.timezone),
+    };
 
     if (st.daysLeft < 0) {
       findings.push({
@@ -436,6 +453,7 @@ export async function checkKeys(env = process.env) {
         title: 'The Groq key is being rejected',
         what: `Groq answered HTTP ${res.status} for the key the watcher was given. If the live site uses the same key, the project guide cannot answer or hear visitors.`,
         todo: 'Create a new key in the Groq console, set VITE_GROQ_API_KEY in Vercel and redeploy. Update the WATCH_GROQ_API_KEY secret too.',
+        impact: 'The project guide at the kiosk stops answering visitors.',
         owner: 'Web developer', url: 'https://console.groq.com/keys',
       });
     }
@@ -454,6 +472,7 @@ export async function checkKeys(env = process.env) {
         title: 'The ElevenLabs key is being rejected',
         what: 'ElevenLabs says the key the watcher was given is invalid. If the live site uses the same key, the guide falls back to the robotic browser voice.',
         todo: 'Create a new key in ElevenLabs, set VITE_ELEVENLABS_API_KEY in Vercel and redeploy. Update the WATCH_ELEVENLABS_API_KEY secret too.',
+        impact: 'The project guide speaks with a robotic voice in front of visitors.',
         owner: 'Web developer', url: 'https://elevenlabs.io/app/settings/api-keys',
       });
     }

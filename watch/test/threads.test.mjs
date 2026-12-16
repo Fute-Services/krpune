@@ -50,8 +50,12 @@ function fakeGitHub() {
 
 const cfg = {
   project: 'KRC Pune',
-  people: { assignees: ['dev'], lead: 'lead' },
+  timezone: 'Asia/Kolkata',
+  siteUrl: 'https://example.test',
+  people: { assignees: ['dev'], lead: 'lead', owners: { 'Web developer': ['webdev'] } },
   notify: { criticalRepeatMinutes: 30, escalateAfterMinutes: 60 },
+  resolveWithin: { critical: { hours: 4 }, action: { workingDays: 2 }, endOfDay: '18:00' },
+  deadlines: { workingDays: [1, 2, 3, 4, 5], holidays: [] },
 };
 const finding = (over = {}) => ({
   check: 'media', key: 'media-broken', level: 'critical',
@@ -60,11 +64,12 @@ const finding = (over = {}) => ({
   todo: 'Redeploy.', owner: 'Web developer', ...over,
 });
 const t0 = Date.parse('2026-12-02T08:00:00Z');
-const run = (gh, findings, minutes, ranChecks = ['media']) =>
+const run = (gh, findings, minutes, ranChecks = ['media'], extra = {}) =>
   reconcile({
-    gh, cfg, findings, now: new Date(t0 + minutes * 60000), log: () => {},
+    gh, cfg, findings: findings.map((f) => ({ ...f })), now: new Date(t0 + minutes * 60000), log: () => {},
     results: ranChecks.map((name) => ({ name, ran: true })),
     compose: async () => ({}),
+    ...extra,
   });
 const types = (r) => r.events.map((e) => e.type);
 
@@ -74,8 +79,13 @@ test('an alert is opened once, reminded, escalated, silenced by a reply, and clo
   assert.deepEqual(types(await run(gh, [finding()], 0)), ['opened']);
   assert.equal(gh.issues.length, 1);
   assert.deepEqual(gh.issues[0].labels.map((l) => l.name), ['project-watch', 'watch:critical']);
-  assert.deepEqual(gh.issues[0].assignees, ['dev']);
+  // The owner role maps to named people, who are assigned.
+  assert.deepEqual(gh.issues[0].assignees, ['webdev']);
   assert.equal(parseState(gh.issues[0].body).key, 'media-broken');
+  // Every alert says who, what, by when and what it costs.
+  assert.match(gh.issues[0].body, /\*\*Owner:\*\* Web developer \(@webdev\)/);
+  assert.match(gh.issues[0].body, /\*\*Resolve by:\*\* 2 Dec 2026, 17:30/); // 08:00 UTC + 4 h, in IST
+  assert.equal(parseState(gh.issues[0].body).dueBy, '2026-12-02T12:00:00.000Z');
 
   // Five minutes later the same problem is still there: say nothing.
   assert.deepEqual(types(await run(gh, [finding()], 5)), []);
@@ -89,9 +99,13 @@ test('an alert is opened once, reminded, escalated, silenced by a reply, and clo
   assert.match(gh.comments[1].at(-1).body, /@lead please take a look/);
   assert.deepEqual(types(await run(gh, [finding()], 100)), ['reminder']); // escalates only once
 
-  // Someone replies on the issue: reminders stop.
-  gh.comments[1].push({ body: 'on it' });
+  // Someone replies on the issue: that is an acknowledgement, and reminders stop.
+  gh.comments[1].push({ body: 'on it', user: { login: 'webdev' }, created_at: '2026-12-02T09:50:00Z' });
   gh.issues[0].comments++;
+  const acked = await run(gh, [finding()], 110);
+  assert.deepEqual(types(acked), ['acknowledged']);
+  assert.equal(acked.snapshot[0].ackBy, 'webdev');
+  assert.ok(gh.issues[0].labels.some((l) => l.name === 'watch:ack'));
   assert.deepEqual(types(await run(gh, [finding()], 200)), []);
 
   // The facts change: one update, on the same thread.
@@ -100,11 +114,21 @@ test('an alert is opened once, reminded, escalated, silenced by a reply, and clo
   assert.equal(gh.issues.length, 1);
   assert.equal(gh.issues[0].title, '[Watch] 2 media files on the live site are broken');
 
+  // Past the 4-hour resolve-by time it is overdue, acknowledged or not, and the lead is told once.
+  const late = await run(gh, [worse], 245);
+  assert.deepEqual(types(late), ['overdue']);
+  assert.match(gh.comments[1].at(-1).body, /\*\*Overdue\.\*\*.*@webdev.*@lead please follow up/s);
+  assert.ok(gh.issues[0].labels.some((l) => l.name === 'watch:overdue'));
+  assert.equal(late.snapshot[0].overdue, true);
+  assert.deepEqual(types(await run(gh, [worse], 250)), []);
+
   // Fixed.
-  const fixed = await run(gh, [], 240);
+  const fixed = await run(gh, [], 300);
   assert.deepEqual(types(fixed), ['resolved']);
   assert.equal(gh.issues[0].state, 'closed');
-  assert.equal(fixed.events[0].openFor, '4 h');
+  assert.equal(fixed.events[0].openFor, '5 h');
+  assert.match(gh.comments[1].at(-1).body, /1 h late/);
+  assert.deepEqual(fixed.snapshot, []);
 });
 
 test('an alert is not closed when its check could not run', async () => {
@@ -114,11 +138,54 @@ test('an alert is not closed when its check could not run', async () => {
   assert.equal(gh.issues[0].state, 'open');
 });
 
-test('an action item is opened once and never nags', async () => {
+test('an action item is reminded once each morning until acknowledged, then escalated when overdue', async () => {
   const gh = fakeGitHub();
+  // Opened Wed 2 Dec, 13:30 IST. Two working days: resolve by Fri 4 Dec, 18:00 IST.
   const f = finding({ check: 'ci', key: 'ci-failed', level: 'action' });
   assert.deepEqual(types(await run(gh, [f], 0, ['ci'])), ['opened']);
-  assert.deepEqual(types(await run(gh, [f], 600, ['ci'])), []);
+  assert.equal(parseState(gh.issues[0].body).dueBy, '2026-12-04T12:30:00.000Z');
+  assert.deepEqual(types(await run(gh, [f], 600, ['ci'])), []); // no nagging during the day
+  // Not the morning it opened.
+  assert.deepEqual(types(await run(gh, [f], 60, ['ci'], { morning: true })), []);
+  // Next morning (Thu 3 Dec, 10:00 IST): one reminder, not two.
+  const thu = 22.5 * 60 + 60;
+  assert.deepEqual(types(await run(gh, [f], thu, ['ci'], { morning: true })), ['reminder']);
+  assert.deepEqual(types(await run(gh, [f], thu + 5, ['ci'], { morning: true })), []);
+  // Someone taps "I am on it" on the team page: copied to GitHub, mornings go quiet.
+  const acks = new Map([[1, { by: 'Asha', at: '2026-12-03T05:00:00Z' }]]);
+  const ackRun = await run(gh, [f], thu + 10, ['ci'], { externalAcks: acks });
+  assert.deepEqual(types(ackRun), []); // the team server announced it already
+  assert.match(gh.comments[1].at(-1).body, /Acknowledged\*\* by Asha on the team page/);
+  assert.ok(gh.issues[0].labels.some((l) => l.name === 'watch:ack'));
+  assert.equal(ackRun.snapshot[0].ackSource, 'team');
+  // Fri 4 Dec morning: acknowledged and not yet overdue, so nothing.
+  assert.deepEqual(types(await run(gh, [f], thu + 24 * 60, ['ci'], { morning: true })), []);
+  // Fri 4 Dec 19:00 IST: overdue, the lead is told.
+  assert.deepEqual(types(await run(gh, [f], thu + 33 * 60, ['ci'])), ['overdue']);
+  // Mon 7 Dec morning: overdue keeps the morning reminder even though acknowledged.
+  assert.deepEqual(types(await run(gh, [f], thu + 4 * 24 * 60, ['ci'], { morning: true })), ['reminder']);
+});
+
+test('an alert opened before resolve-by dates existed gets one, without a new notification', async () => {
+  const gh = fakeGitHub();
+  const f = finding({ check: 'sync', key: 'sync-behind', level: 'action' });
+  await run(gh, [f], 0, ['sync']);
+  const st = parseState(gh.issues[0].body);
+  delete st.dueBy;
+  gh.issues[0].body = gh.issues[0].body.replace(/<!-- project-watch .* -->/s, `<!-- project-watch ${JSON.stringify(st)} -->`);
+  const r = await run(gh, [f], 10, ['sync']);
+  assert.deepEqual(types(r), []);
+  assert.equal(parseState(gh.issues[0].body).dueBy, '2026-12-04T12:30:00.000Z');
+  assert.match(gh.issues[0].body, /Resolve by:/);
+  assert.equal(gh.comments[1], undefined);
+});
+
+test('an open alert whose check could not run stays on the dashboard', async () => {
+  const gh = fakeGitHub();
+  await run(gh, [finding()], 0);
+  const r = await run(gh, [], 10, ['site']);
+  assert.equal(r.snapshot.length, 1);
+  assert.equal(r.snapshot[0].key, 'media-broken');
 });
 
 test('the digest lives on one issue that checks never close', async () => {

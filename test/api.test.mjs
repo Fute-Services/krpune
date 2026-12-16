@@ -3,11 +3,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createECDH, createDecipheriv, createPublicKey, hkdfSync, randomBytes, verify } from 'node:crypto';
-import { encrypt, generateVapidKeys, sendPush } from '../api/_lib/webpush.js';
+import { encrypt, generateVapidKeys, sendPush, validSubscriptionKeys } from '../api/_lib/webpush.js';
 import { issueToken, verifyToken, sameSecret } from '../api/_lib/auth.js';
 import { parseRecipients, recipientsFor, templateParams, cleanParam } from '../api/_lib/whatsapp.js';
 import { normalizeEvent } from '../api/_lib/deliver.js';
 import { toServerEvent } from '../watch/lib/notify.mjs';
+import { normalizeState, issueStatus } from '../api/_lib/dashboard.js';
+import { watchedRepos } from '../api/watch/tick.js';
 
 process.env.TEAM_SESSION_SECRET = 'x'.repeat(40);
 
@@ -96,6 +98,45 @@ test('team token: valid until it expires, and cannot be forged', () => {
   assert.equal(verifyToken('', now), false);
 });
 
+test('web push: keys that are not a P-256 point are dropped, not thrown', async () => {
+  const realFetch = globalThis.fetch;
+  let called = false;
+  globalThis.fetch = async () => { called = true; return new Response(null, { status: 201 }); };
+  try {
+    const r = await sendPush({ endpoint: 'https://push.example/x', p256dh: 'not-a-key', auth: 'nope' }, {});
+    assert.deepEqual([r.ok, r.gone, called], [false, true, false]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('web push: subscription keys are checked before they are stored', () => {
+  const ua = createECDH('prime256v1');
+  ua.generateKeys();
+  const p256dh = ua.getPublicKey().toString('base64url');
+  const auth = randomBytes(16).toString('base64url');
+  assert.equal(validSubscriptionKeys({ p256dh, auth }), true);
+  assert.equal(validSubscriptionKeys({ p256dh, auth: randomBytes(8).toString('base64url') }), false);
+  assert.equal(validSubscriptionKeys({ p256dh: 'abc', auth }), false);
+  const offCurve = Buffer.alloc(65, 1); offCurve[0] = 4;
+  assert.equal(validSubscriptionKeys({ p256dh: offCurve.toString('base64url'), auth }), false);
+  assert.equal(validSubscriptionKeys(undefined), false);
+});
+
+test('team token: changing the PIN signs every device out', () => {
+  const now = Date.parse('2026-12-04T10:00:00Z');
+  const before = process.env.TEAM_PIN;
+  try {
+    process.env.TEAM_PIN = '111111';
+    const { token } = issueToken(now);
+    assert.equal(verifyToken(token, now), true);
+    process.env.TEAM_PIN = '222222';
+    assert.equal(verifyToken(token, now), false);
+  } finally {
+    if (before === undefined) delete process.env.TEAM_PIN; else process.env.TEAM_PIN = before;
+  }
+});
+
 test('secrets compare equal only when equal', () => {
   assert.equal(sameSecret('123456', '123456'), true);
   assert.equal(sameSecret('123456', '123457'), false);
@@ -140,4 +181,51 @@ test('watcher events map onto server events', () => {
   assert.deepEqual([resolved.kind, resolved.key, resolved.push], ['resolved', 'site:/', false]);
   assert.equal(normalizeEvent(opened).error, undefined);
   assert.equal(normalizeEvent(resolved).error, undefined);
+});
+
+test('dashboard: the watcher state is checked and trimmed', () => {
+  assert.match(normalizeState({}).error, /project/);
+  assert.match(normalizeState({ project: 'KRC Pune' }).error, /ranAt/);
+  const { state } = normalizeState({
+    project: 'KRC Pune', ranAt: '2026-12-16T05:00:00Z',
+    issues: [
+      { number: 5, key: 'sync-behind', title: 'T', level: 'weird', openedAt: '2026-12-03T12:10:37Z', resolveBy: '2026-12-07T12:30:00Z', url: 'javascript:x', assignees: ['a', 'b'] },
+      { number: 'x', key: 'bad', openedAt: '2026-12-03T12:10:37Z' },
+      { number: 6, key: 'no-date' },
+    ],
+    milestones: [{ number: 1, title: 'Demo', due: '2027-01-08', status: 'risk' }, { number: 2, due: 'soon' }],
+  });
+  assert.equal(state.issues.length, 1);
+  assert.deepEqual([state.issues[0].level, state.issues[0].url, state.issues[0].assignees], ['action', null, 'a,b']);
+  assert.equal(state.issues[0].resolveBy, '2026-12-07T12:30:00.000Z');
+  assert.deepEqual(state.milestones.map((m) => m.status), ['risk']);
+});
+
+test('dashboard: pending, overdue and resolved', () => {
+  const now = Date.parse('2026-12-16T05:00:00Z');
+  const row = { resolve_by: '2026-12-15T12:30:00Z', resolved_at: null, acked_at: null };
+  assert.deepEqual(issueStatus(row, now), { status: 'overdue', acknowledged: false, late: true });
+  assert.deepEqual(issueStatus({ ...row, resolve_by: '2026-12-17T12:30:00Z', acked_at: 'x' }, now), { status: 'pending', acknowledged: true, late: false });
+  assert.deepEqual(issueStatus({ ...row, resolved_at: '2026-12-15T10:00:00Z' }, now), { status: 'resolved', late: false });
+  assert.deepEqual(issueStatus({ ...row, resolved_at: '2026-12-16T01:00:00Z' }, now), { status: 'resolved', late: true });
+  assert.deepEqual(issueStatus({ resolve_by: null, resolved_at: null }, now).status, 'pending');
+});
+
+test('overdue goes to the lead and the owners; acknowledgements go nowhere on WhatsApp', () => {
+  const r = parseRecipients('+919812345678:all,+919800000000:critical,+919811111111:lead');
+  const to = (e) => recipientsFor(e, r).map((x) => x.to.slice(-1));
+  assert.deepEqual(to({ kind: 'overdue', level: 'action' }), ['8', '1']);
+  assert.deepEqual(to({ kind: 'acknowledged', level: 'info' }), []);
+  const ev = toServerEvent({
+    type: 'overdue', url: 'https://github.com/i/5', openFor: '12 days',
+    finding: { key: 'sync-behind', level: 'action', title: 'Out of sync', todo: 'Copy it', ownerText: 'Web developer (@dev)', resolveByText: '7 Dec 2026, 18:00', impact: 'Desktop differs.' },
+  }, { project: 'KRC Pune' }, true);
+  assert.equal(ev.kind, 'overdue');
+  assert.match(ev.body, /Owner: Web developer \(@dev\)\nResolve by: 7 Dec 2026, 18:00\nDeadline impact: Desktop differs\./);
+  assert.equal(normalizeEvent(ev).error, undefined);
+});
+
+test('tick: only well-formed repository names are dispatched', () => {
+  assert.deepEqual(watchedRepos({ WATCH_REPOS: 'Fute-Services/krpune, Fute-Services/next.site , bad repo, ../x' }), ['Fute-Services/krpune', 'Fute-Services/next.site']);
+  assert.deepEqual(watchedRepos({}), ['Fute-Services/krpune']);
 });

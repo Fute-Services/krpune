@@ -5,7 +5,7 @@
 import { ensureSchema, sql } from '../_lib/db.js';
 import { requireTeam } from '../_lib/auth.js';
 import { route, send, jsonBody, HttpError } from '../_lib/http.js';
-import { vapidKeys } from '../_lib/webpush.js';
+import { vapidKeys, validSubscriptionKeys } from '../_lib/webpush.js';
 import { pushToAll } from '../_lib/deliver.js';
 
 function validEndpoint(endpoint) {
@@ -25,7 +25,7 @@ export default route(['POST'], async (req, res) => {
     if (!vapidKeys()) throw new HttpError(503, 'Push is not set up on the server (VAPID keys missing).');
     const s = body.subscription ?? {};
     const endpoint = validEndpoint(s.endpoint);
-    if (!endpoint || !s.keys?.p256dh || !s.keys?.auth) throw new HttpError(400, 'Invalid subscription.');
+    if (!endpoint || !validSubscriptionKeys(s.keys)) throw new HttpError(400, 'Invalid subscription.');
     await sql(
       `INSERT INTO push_subscriptions (endpoint, p256dh, auth, label) VALUES ($1, $2, $3, $4)
        ON CONFLICT (endpoint) DO UPDATE SET p256dh = $2, auth = $3, label = $4, failures = 0`,

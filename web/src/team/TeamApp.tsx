@@ -7,6 +7,7 @@ import {
   ApiError, clearToken, fetchNotifications, getToken, login, type TeamNotification,
 } from './api';
 import { disablePush, enablePush, getPushState, onPushMessage, testPush, type PushState } from './push';
+import Dashboard from './Dashboard';
 
 const POLL_MS = 30_000;
 const SEEN_KEY = 'krc.team.lastSeen';
@@ -32,13 +33,15 @@ const KIND_LABEL: Record<TeamNotification['kind'], string> = {
   updated: 'Updated',
   reminder: 'Still not fixed',
   escalated: 'No response',
+  overdue: 'Overdue',
+  acknowledged: 'On it',
   resolved: 'Resolved',
   digest: 'Daily digest',
   test: 'Test',
 };
 
 function LevelIcon({ n }: { n: TeamNotification }) {
-  if (n.kind === 'resolved') return <CircleCheck className="h-5 w-5 text-emerald-400 shrink-0" />;
+  if (n.kind === 'resolved' || n.kind === 'acknowledged') return <CircleCheck className="h-5 w-5 text-emerald-400 shrink-0" />;
   if (n.level === 'critical') return <CircleAlert className="h-5 w-5 text-red-400 shrink-0" />;
   if (n.level === 'action') return <BellRing className="h-5 w-5 text-amber-300 shrink-0" />;
   return <Info className="h-5 w-5 text-sky-300 shrink-0" />;
@@ -270,6 +273,8 @@ function Alerts({ onSignOut }: { onSignOut: () => void }) {
   const [seen, setSeen] = useState(readSeen);
   const [filter, setFilter] = useState<'all' | 'critical'>('all');
   const [hash, setHash] = useState(() => location.hash);
+  // The dashboard first; a link from a push notification (#n123) opens the feed.
+  const [tab, setTab] = useState<'dashboard' | 'feed'>(() => (/^#n\d+$/.test(location.hash) ? 'feed' : 'dashboard'));
 
   const refresh = useCallback(async () => {
     try {
@@ -295,7 +300,7 @@ function Alerts({ onSignOut }: { onSignOut: () => void }) {
     refresh();
     const timer = window.setInterval(() => { if (document.visibilityState === 'visible') refresh(); }, POLL_MS);
     const onVisible = () => { if (document.visibilityState === 'visible') refresh(); };
-    const onHash = () => setHash(location.hash);
+    const onHash = () => { setHash(location.hash); if (/^#n\d+$/.test(location.hash)) setTab('feed'); };
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('hashchange', onHash);
     const stop = onPushMessage(refresh);
@@ -310,7 +315,7 @@ function Alerts({ onSignOut }: { onSignOut: () => void }) {
   const unread = items.filter((n) => n.id > seen && n.kind !== 'test').length;
 
   useEffect(() => {
-    document.title = unread ? `(${unread}) Team alerts — KRC Pune` : 'Team alerts — KRC Pune';
+    document.title = unread ? `(${unread}) Project Watch — team` : 'Project Watch — team';
     const nav = navigator as Navigator & { setAppBadge?: (n?: number) => Promise<void>; clearAppBadge?: () => Promise<void> };
     if (unread) nav.setAppBadge?.(unread).catch(() => {});
     else nav.clearAppBadge?.().catch(() => {});
@@ -337,12 +342,12 @@ function Alerts({ onSignOut }: { onSignOut: () => void }) {
   const highlightId = Number(/^#n(\d+)$/.exec(hash)?.[1]) || null;
 
   return (
-    <div className="mx-auto max-w-3xl px-4 pb-16" style={{ paddingTop: 'max(1rem, env(safe-area-inset-top))' }}>
+    <div className="mx-auto max-w-4xl px-4 pb-16" style={{ paddingTop: 'max(1rem, env(safe-area-inset-top))' }}>
       <header className="flex items-center gap-3 py-4">
         <img src="/logo.png" alt="" className="h-9 w-9 object-contain" />
         <div className="flex-1">
-          <h1 className="font-semibold leading-tight">Team alerts</h1>
-          <p className="text-xs text-white/50">KRC Pune · Project Watch</p>
+          <h1 className="font-semibold leading-tight">Project Watch</h1>
+          <p className="text-xs text-white/50">FUTÉ projects · team dashboard</p>
         </div>
         <BellButton unread={unread} items={items} onOpen={markRead} />
         <button onClick={onSignOut} className="h-10 w-10 rounded-xl bg-white/5 hover:bg-white/10 flex items-center justify-center" aria-label="Sign out">
@@ -350,7 +355,21 @@ function Alerts({ onSignOut }: { onSignOut: () => void }) {
         </button>
       </header>
 
-      <PushCard vapidKey={vapidKey} />
+      <nav className="flex gap-1 p-1 rounded-xl bg-white/5 w-fit" aria-label="View">
+        {(['dashboard', 'feed'] as const).map((t) => (
+          <button
+            key={t}
+            onClick={() => setTab(t)}
+            aria-current={tab === t ? 'page' : undefined}
+            className={`h-9 px-4 rounded-lg text-sm font-medium ${tab === t ? 'bg-white text-[#05101f]' : 'text-white/70 hover:text-white'}`}
+          >
+            {t === 'dashboard' ? 'Dashboard' : `Alerts feed${unread ? ` (${unread})` : ''}`}
+          </button>
+        ))}
+      </nav>
+
+      {tab === 'dashboard' ? <Dashboard onSignOut={onSignOut} /> : <>
+      <div className="mt-4"><PushCard vapidKey={vapidKey} /></div>
 
       <p className="mt-3 flex items-center gap-2 text-xs text-white/50">
         <MessageCircle className="h-3.5 w-3.5" />
@@ -385,6 +404,7 @@ function Alerts({ onSignOut }: { onSignOut: () => void }) {
       {more && items.length >= 50 && filter === 'all' && (
         <button onClick={loadOlder} className="mt-4 w-full h-10 rounded-xl bg-white/5 text-sm text-white/70">Show older</button>
       )}
+      </>}
     </div>
   );
 }

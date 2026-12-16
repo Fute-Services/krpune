@@ -20,7 +20,9 @@ function secret() {
 }
 
 const b64url = (buf) => Buffer.from(buf).toString('base64url');
-const mac = (data) => createHmac('sha256', secret()).update(data).digest();
+// The PIN is part of the key, so changing TEAM_PIN signs every device out:
+// that is how to lock out someone who has left the team.
+const mac = (data) => createHmac('sha256', `${secret()}:${process.env.TEAM_PIN ?? ''}`).update(data).digest();
 
 /** Compares two strings in constant time, whatever their lengths. */
 export function sameSecret(a, b) {
@@ -88,4 +90,6 @@ export async function checkPin(pin, ip) {
     await sql(`DELETE FROM login_attempts WHERE at < now() - interval '1 day'`);
     throw new HttpError(401, 'Wrong PIN.');
   }
+  // A good PIN wipes this address's earlier typos.
+  await sql(`DELETE FROM login_attempts WHERE ip = $1`, [ip]).catch(() => {});
 }

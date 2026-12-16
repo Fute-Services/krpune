@@ -26,6 +26,12 @@ function keyBytes(base64url: string): Uint8Array<ArrayBuffer> {
   return out;
 }
 
+function sameKey(a: ArrayBuffer | null, b: Uint8Array): boolean {
+  if (!a) return true; // the browser does not say: assume it matches
+  const x = new Uint8Array(a);
+  return x.length === b.length && x.every((v, i) => v === b[i]);
+}
+
 async function registration(): Promise<ServiceWorkerRegistration> {
   const existing = await navigator.serviceWorker.getRegistration(SCOPE);
   return existing ?? navigator.serviceWorker.register('/team-sw.js', { scope: SCOPE });
@@ -53,9 +59,15 @@ export async function enablePush(vapidPublicKey: string): Promise<PushState> {
   if (permission !== 'granted') return permission === 'denied' ? 'denied' : 'off';
   const reg = await registration();
   await navigator.serviceWorker.ready;
-  const sub =
-    (await reg.pushManager.getSubscription()) ??
-    (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(vapidPublicKey) }));
+  const serverKey = keyBytes(vapidPublicKey);
+  let sub = await reg.pushManager.getSubscription();
+  // A subscription made under old VAPID keys is refused by the push service
+  // forever, so replace it when the server's key has changed.
+  if (sub && !sameKey(sub.options.applicationServerKey, serverKey)) {
+    await sub.unsubscribe().catch(() => {});
+    sub = null;
+  }
+  sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: serverKey });
   await pushAction({ action: 'subscribe', subscription: sub.toJSON(), label: deviceLabel() });
   return 'on';
 }

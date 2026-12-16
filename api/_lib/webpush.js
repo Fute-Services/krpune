@@ -40,6 +40,21 @@ function vapidHeader(endpoint, { publicKey, privateKey, subject }, now = Date.no
   return `vapid t=${header}.${claims}.${b64url(signature)}, k=${publicKey}`;
 }
 
+/** True when p256dh and auth have the shapes RFC 8291 requires. */
+export function validSubscriptionKeys({ p256dh, auth } = {}) {
+  if (typeof p256dh !== 'string' || typeof auth !== 'string') return false;
+  const pub = fromB64url(p256dh);
+  if (pub.length !== 65 || pub[0] !== 4 || fromB64url(auth).length !== 16) return false;
+  try {
+    const ecdh = createECDH('prime256v1');
+    ecdh.generateKeys();
+    ecdh.computeSecret(pub); // throws if the point is not on the curve
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Encrypts one payload for one subscription. Returns the request body. */
 export function encrypt(payload, { p256dh, auth }, { salt = randomBytes(16), ecdh } = {}) {
   const uaPublic = fromB64url(p256dh);
@@ -73,7 +88,13 @@ export function encrypt(payload, { p256dh, auth }, { salt = randomBytes(16), ecd
 export async function sendPush(subscription, data, { urgency = 'normal', ttl = 24 * 3600 } = {}) {
   const keys = vapidKeys();
   if (!keys) return { ok: false, gone: false, status: 0, detail: 'VAPID keys not set' };
-  const body = encrypt(JSON.stringify(data), subscription);
+  let body;
+  try {
+    body = encrypt(JSON.stringify(data), subscription);
+  } catch {
+    // Keys that do not decode to a P-256 point will never work: drop the subscription.
+    return { ok: false, gone: true, status: 0, detail: 'invalid subscription keys' };
+  }
   try {
     const res = await fetch(subscription.endpoint, {
       method: 'POST',

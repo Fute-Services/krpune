@@ -8,11 +8,12 @@
 export interface TeamNotification {
   id: number;
   key: string;
-  kind: 'opened' | 'updated' | 'reminder' | 'escalated' | 'resolved' | 'digest' | 'test';
+  kind: 'opened' | 'updated' | 'reminder' | 'escalated' | 'overdue' | 'acknowledged' | 'resolved' | 'digest' | 'test';
   level: 'critical' | 'action' | 'info';
   title: string;
   body: string;
   url: string | null;
+  project?: string;
   created_at: string;
 }
 
@@ -77,4 +78,73 @@ export function fetchNotifications(before?: number): Promise<NotificationsRespon
 
 export function pushAction(body: Record<string, unknown>): Promise<{ ok: boolean }> {
   return call('/api/team/push', { method: 'POST', body: JSON.stringify(body) });
+}
+
+// ---- dashboard --------------------------------------------------------------
+
+export interface WatchIssue {
+  project: string;
+  number: number;
+  key: string;
+  url: string | null;
+  title: string;
+  level: 'critical' | 'action' | 'info';
+  check: string;
+  owner: string;
+  assignees: string[];
+  action: string;
+  impact: string;
+  what: string;
+  openedAt: string;
+  resolveBy: string | null;
+  resolvedAt: string | null;
+  ackBy: string | null;
+  ackAt: string | null;
+  ackSource: string | null;
+  escalated: boolean;
+  reminders: number;
+  lastReminderAt: string | null;
+  drill: boolean;
+  status: 'pending' | 'overdue' | 'resolved';
+  acknowledged?: boolean;
+  late: boolean;
+}
+
+export interface WatchMilestone {
+  project: string;
+  number: number;
+  title: string;
+  due: string;
+  url: string | null;
+  open: number;
+  work: number;
+  daysLeft: number;
+  slack: number;
+  status: 'done' | 'ok' | 'risk' | 'slip' | 'overdue';
+}
+
+export interface WatchProject {
+  project: string;
+  repo: string;
+  siteUrl: string;
+  lastRunAt: string;
+  trigger: string;
+  runs24h: number;
+  checks: { name: string; ran: boolean; findings: number; reason: string | null }[];
+  milestonesConfigured: number;
+}
+
+export interface Dashboard {
+  now: string;
+  issues: WatchIssue[];
+  milestones: WatchMilestone[];
+  projects: WatchProject[];
+}
+
+export function fetchDashboard(): Promise<Dashboard> {
+  return call('/api/team/issues');
+}
+
+export function acknowledgeIssue(project: string, number: number, by: string): Promise<{ ok: boolean }> {
+  return call('/api/team/issues', { method: 'POST', body: JSON.stringify({ action: 'ack', project, number, by }) });
 }

@@ -7,7 +7,8 @@
 
   "people": {
     "assignees": ["yogesh968"],
-    "lead": "",
+    "lead": "yogesh968",
+    "names": { "yogesh968": "Yogesh" },
     "owners": {
       "Web developer": ["yogesh968"]
     }

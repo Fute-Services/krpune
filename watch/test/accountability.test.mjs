@@ -78,3 +78,28 @@ test('drill: starts on request, runs its course, then resolves', () => {
   assert.equal(done.ran, true);
   assert.equal(done.findings.length, 0);
 });
+
+import { plainNudge, nudge } from '../lib/message.mjs';
+
+test('follow-up notes talk to the owner by name, and the AI may not change a fact', async () => {
+  const c = { project: 'KRC', people: { lead: 'boss', names: { dev1: 'Yogesh', boss: 'Anil' } }, ai: { endpoint: 'https://ai.test', model: 'm', timeoutMs: 1000 } };
+  const f = { title: 'Site is down', owner: 'Web developer', ownerLogins: ['dev1'], ownerText: 'Web developer (@dev1)', resolveByText: '16 Dec 2026, 18:00' };
+  const overdue = plainNudge({ type: 'overdue', finding: f, openFor: '2 days' }, c);
+  assert.match(overdue, /^Yogesh, the deadline for "Site is down" has passed\. It had to be fixed by 16 Dec 2026, 18:00/);
+  assert.match(plainNudge({ type: 'escalated', finding: f, openFor: '1 hour' }, c), /^Anil, nobody has picked up "Site is down" in 1 hour/);
+
+  const realFetch = globalThis.fetch;
+  try {
+    const reply = (content) => { globalThis.fetch = async () => ({ ok: true, json: async () => ({ choices: [{ message: { content } }] }) }); };
+    const e = { type: 'overdue', finding: f, openFor: '2 days' };
+    reply('Yogesh, "Site is down" missed its deadline of 16 Dec 2026, 18:00 and has been open 2 days. Please fix it today or tell the lead what is in the way.');
+    assert.match(await nudge(e, c, { apiKey: 'k' }), /missed its deadline/);
+    reply('Yogesh, "Site is down" was due 17 Dec 2026, 18:00. Fix it.'); // moved the date
+    assert.equal(await nudge(e, c, { apiKey: 'k' }), overdue);
+    reply('Yogesh, the site missed 16 Dec 2026, 18:00 after 2 days.'); // dropped the title
+    assert.equal(await nudge(e, c, { apiKey: 'k' }), overdue);
+    assert.equal(await nudge(e, c, { apiKey: '' }), overdue);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

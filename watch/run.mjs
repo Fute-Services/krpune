@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { createGitHub } from './lib/github.mjs';
 import { checkSite, checkMedia, checkDeploy, checkCi, checkSync, checkDeadlines, checkKeys } from './lib/checks.mjs';
 import { reconcile, postDigest, parseState } from './lib/threads.mjs';
-import { reword, LEVEL_LABEL } from './lib/message.mjs';
+import { reword, nudge, LEVEL_LABEL } from './lib/message.mjs';
 import { createTelegram, shouldPush, createServerNotifier, createStateClient, toServerEvent } from './lib/notify.mjs';
 import { hourInZone, ymdInZone, prettyDate, plural } from './lib/deadline.mjs';
 import { deliveryImpact, prettyDateTime } from './lib/accountability.mjs';
@@ -116,14 +116,16 @@ const { events, snapshot, digestThread, ensureLabels } = await reconcile({
 const hour = hourInZone(now, cfg.timezone);
 const quiet = cfg.notify.quietHours;
 for (const e of events) {
+  // Follow-ups speak to a person by name; the AI writes it when a key is set.
+  if (e.type === 'reminder' || e.type === 'escalated' || e.type === 'overdue') e.note = await nudge(e, cfg, { log });
   if (e.type === 'opened' || e.type === 'updated') {
     if (shouldPush(e.finding.level, hour, quiet)) await telegram.send(chat, `${e.text}\n${e.url}`);
   } else if (e.type === 'reminder') {
-    await telegram.send(chat, `${cfg.project} - STILL NOT FIXED (${e.openFor})\n${e.finding.title}\nReply on the issue to stop reminders:\n${e.url}`);
+    await telegram.send(chat, `${cfg.project} - STILL NOT FIXED (${e.openFor})\n${e.finding.title}\n\n${e.note}\n${e.url}`);
   } else if (e.type === 'escalated') {
-    await telegram.send(leadChat, `${cfg.project} - NO RESPONSE for ${e.openFor}\n${e.finding.title}\nOwner: ${e.finding.ownerText}\n${e.url}`);
+    await telegram.send(leadChat, `${cfg.project} - NO RESPONSE for ${e.openFor}\n${e.finding.title}\n\n${e.note}\n${e.url}`);
   } else if (e.type === 'overdue') {
-    await telegram.send(leadChat, `${cfg.project} - OVERDUE\n${e.finding.title}\nIt had to be fixed by ${e.finding.resolveByText}.\nOwner: ${e.finding.ownerText}\n${e.url}`);
+    await telegram.send(leadChat, `${cfg.project} - OVERDUE\n${e.finding.title}\n\n${e.note}\n${e.url}`);
   } else if (e.type === 'resolved') {
     if (shouldPush(e.level, hour, quiet)) await telegram.send(chat, `${cfg.project} - Resolved\n${e.title}\nIt was open for ${e.openFor}.\n${e.url}`);
   }

@@ -100,3 +100,73 @@ export async function reword(finding, cfg, { apiKey = process.env.GROQ_API_KEY, 
     return {};
   }
 }
+
+/**
+ * Follow-up messages: the reminder, "no response" and overdue notes that go
+ * to a person by name ("Yogesh, the deadline for ... has passed").
+ *
+ * plainNudge() is the fixed wording and always works. nudge() asks the model
+ * to write the same note in a warmer, more human voice, and keeps the model's
+ * version only when it has exactly the same numbers (times, dates, durations)
+ * as the fixed one, so it cannot move a deadline or invent one.
+ */
+export function personName(login, cfg) {
+  if (!login) return null;
+  return cfg.people?.names?.[login] ?? `@${login}`;
+}
+
+export function nudgeAddressee(e, cfg) {
+  // "No response" goes to the lead; everything else talks to the owners.
+  if (e.type === 'escalated') return personName(cfg.people?.lead, cfg) ?? 'Team';
+  const owners = e.finding?.ownerLogins ?? cfg.people?.owners?.[e.finding?.owner] ?? [];
+  return owners.map((l) => personName(l, cfg)).join(', ') || 'Team';
+}
+
+export function plainNudge(e, cfg) {
+  const f = e.finding;
+  const who = nudgeAddressee(e, cfg);
+  const by = f.resolveByText ? ` It has to be fixed by ${f.resolveByText}.` : '';
+  if (e.type === 'overdue') {
+    return `${who}, the deadline for "${f.title}" has passed. It had to be fixed by ${f.resolveByText ?? 'its resolve-by time'} ` +
+      `and is still open after ${e.openFor}. Please fix it today, or tell the lead what is blocking you.`;
+  }
+  if (e.type === 'escalated') {
+    return `${who}, nobody has picked up "${f.title}" in ${e.openFor}. The owner is ${f.ownerText ?? f.owner}.${by} ` +
+      'Please assign it or call the owner now.';
+  }
+  return `${who}, "${f.title}" is still open after ${e.openFor}.${by} ` +
+    'Please fix it, or tap "I am on it" on the team page so everyone knows you have it.';
+}
+
+export async function nudge(e, cfg, { apiKey = process.env.GROQ_API_KEY, log = () => {} } = {}) {
+  const plain = plainNudge(e, cfg);
+  if (!apiKey || !cfg.ai) return plain;
+  const tone = { reminder: 'a friendly but firm reminder', escalated: 'an urgent note to the team lead', overdue: 'a serious note that a deadline was missed' }[e.type] ?? 'a short note';
+  const prompt =
+    `Rewrite this message as ${tone} from the project manager, sent on WhatsApp. ` +
+    'Talk directly to the person it starts with, by that name. Plain, simple English, 2 or 3 short sentences, no emoji, no greeting line, no sign-off. ' +
+    'Keep every number, date, time, duration and quoted title exactly as written. Do not add any fact, number, deadline or consequence that is not there. ' +
+    'Reply with the message only.\n\n' + plain;
+  try {
+    const res = await fetch(cfg.ai.endpoint, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: cfg.ai.model, temperature: 0.4, max_tokens: 300,
+        messages: [{ role: 'user', content: prompt }],
+      }),
+      signal: AbortSignal.timeout(cfg.ai.timeoutMs),
+    });
+    if (!res.ok) { log(`  AI note skipped (HTTP ${res.status})`); return plain; }
+    const data = await res.json();
+    const text = (data.choices?.[0]?.message?.content ?? '').trim().replace(/^"|"$/g, '');
+    if (!text || !sameFacts(plain, text) || text.length > plain.length * 2 + 100 || !text.includes(e.finding.title)) {
+      log('  AI note rejected (it changed a fact or the title)');
+      return plain;
+    }
+    return text;
+  } catch (err) {
+    log(`  AI note skipped (${err.name})`);
+    return plain;
+  }
+}

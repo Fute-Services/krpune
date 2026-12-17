@@ -229,3 +229,25 @@ test('tick: only well-formed repository names are dispatched', () => {
   assert.deepEqual(watchedRepos({ WATCH_REPOS: 'Fute-Services/krpune, Fute-Services/next.site , bad repo, ../x' }), ['Fute-Services/krpune', 'Fute-Services/next.site']);
   assert.deepEqual(watchedRepos({}), ['Fute-Services/krpune']);
 });
+
+import { parseEmailRecipients, emailRecipientsFor, emailSubject, emailHtml } from '../api/_lib/email.js';
+
+test('email: recipients parse, and only desk-worthy events are emailed', () => {
+  const list = parseEmailRecipients('A@x.com:all, lead@x.com:lead, bad-address, c@y.in');
+  assert.deepEqual(list, [{ to: 'a@x.com', mode: 'all' }, { to: 'lead@x.com', mode: 'lead' }, { to: 'c@y.in', mode: 'all' }]);
+  const to = (ev) => emailRecipientsFor(ev, list).map((r) => r.to);
+  assert.deepEqual(to({ kind: 'digest' }), ['a@x.com', 'lead@x.com', 'c@y.in']);
+  assert.deepEqual(to({ kind: 'escalated', level: 'critical' }), ['lead@x.com']);
+  assert.deepEqual(to({ kind: 'overdue', level: 'action' }).length, 3);
+  assert.deepEqual(to({ kind: 'opened', level: 'critical' }).length, 3);
+  assert.deepEqual(to({ kind: 'opened', level: 'action' }), []);
+  assert.deepEqual(to({ kind: 'reminder', level: 'critical' }), []);
+  assert.deepEqual(to({ kind: 'acknowledged', level: 'info' }), []);
+});
+
+test('email: subject is one line and HTML is escaped', () => {
+  assert.equal(emailSubject({ kind: 'overdue', project: 'KRC', title: 'Site\ndown' }), '[KRC] Overdue: Site down');
+  const html = emailHtml({ kind: 'opened', level: 'critical', title: '<script>x</script>', body: 'a & b', url: 'https://x.test/"q' }, 'https://s.test');
+  assert.ok(!html.includes('<script>'));
+  assert.ok(html.includes('&lt;script&gt;') && html.includes('a &amp; b') && html.includes('&quot;q'));
+});

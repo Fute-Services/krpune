@@ -44,16 +44,16 @@ server; the page then shows a project filter. Tables: `watch_issues`,
 
 ## Who gets what
 
-| Event | Bell | Push | WhatsApp |
-|---|---|---|---|
-| Critical alert opened, updated, or repeated every 30 min | yes | yes, any hour | everyone listed |
-| Action alert opened or updated | yes | yes, except 22:00–08:00 | `all` numbers, except 22:00–08:00 |
-| No response for 1 hour | yes | yes | `lead` numbers |
-| Past its resolve-by time (overdue) | yes | yes, except at night unless critical | `lead` and `all` numbers |
-| Action item still open, each morning | yes | yes | `all` numbers |
-| Someone acknowledged it | yes | no | no |
-| Resolved | yes | yes, except at night unless critical | as for the alert's level |
-| Daily digest, 09:30 | yes | yes | no (too long for a template) |
+| Event | Bell | Push | WhatsApp | Email |
+|---|---|---|---|---|
+| Critical alert opened, updated, or repeated every 30 min | yes | yes, any hour | everyone listed | everyone, when opened |
+| Action alert opened or updated | yes | yes, except 22:00–08:00 | `all` numbers, except 22:00–08:00 | no |
+| No response for 1 hour | yes | yes | `lead` numbers | `lead` |
+| Past its resolve-by time (overdue) | yes | yes, except at night unless critical | `lead` and `all` numbers | everyone |
+| Action item still open, each morning | yes | yes | `all` numbers | no |
+| Someone acknowledged it | yes | no | no | no |
+| Resolved | yes | yes, except at night unless critical | as for the alert's level | no |
+| Daily digest, 09:30 | yes | yes | no (too long for a template) | everyone |
 
 ## Setup
 
@@ -123,6 +123,33 @@ and **Test**.
 `all` gets every alert that is pushed, `critical` gets critical alerts only,
 and `lead` gets critical alerts plus "no response". Each message costs a
 small per-message fee from Meta (utility category).
+
+Reminders, "no response" and overdue messages speak to a person by name
+("Yogesh, the deadline for ... has passed"). When the watcher has a Groq key
+(`WATCH_GROQ_API_KEY`), the AI writes that note; it is kept only if every
+date, time and duration and the alert's title are unchanged, otherwise the
+fixed wording is sent. Names come from `people.names` in
+`watch/watch.config.json`.
+
+### 5. Email (Resend)
+
+1. Create a Resend account and an API key with "Sending access".
+2. Add the sending domain (for example `alerts.futeservices.com`) under
+   Domains and put the DNS records it shows at the domain's DNS host. Until
+   the domain is verified, Resend only sends from `onboarding@resend.dev` to
+   the address the account was created with.
+3. Set in Vercel:
+
+| Variable | Value |
+|---|---|
+| `RESEND_API_KEY` | the API key |
+| `EMAIL_FROM` | `Project Watch <watch@alerts.futeservices.com>` |
+| `EMAIL_RECIPIENTS` | `dev@futeservices.com:all,lead@futeservices.com:lead` |
+| `SITE_URL` | optional, adds a link to the team dashboard |
+
+Email is sent for the daily digest, new critical alerts, overdue alerts (to
+everyone) and "no response" (to `lead`). Quiet hours do not hold email back.
+The free plan's 100 emails a day is far above this.
 
 ## Checking it
 

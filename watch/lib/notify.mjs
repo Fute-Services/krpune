@@ -55,9 +55,10 @@ export function toServerEvent(e, cfg, push) {
     }[e.type];
     return {
       ...base, key: f.key, kind: e.type, level: f.level, title: f.title,
-      body: `Open for ${e.openFor}. ${why}\nOwner: ${f.ownerText ?? f.owner}\nResolve by: ${f.resolveByText ?? '-'}` +
+      body: `${e.note ? `${e.note}\n\n` : ''}Open for ${e.openFor}. ${why}\nOwner: ${f.ownerText ?? f.owner}\nResolve by: ${f.resolveByText ?? '-'}` +
         (f.impact ? `\nDeadline impact: ${f.impact}` : ''),
-      action: f.todo,
+      // WhatsApp shows `action` as the message text: the personal note when there is one.
+      action: e.note ?? f.todo,
     };
   }
   if (e.type === 'acknowledged') {

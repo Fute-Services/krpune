@@ -1,6 +1,6 @@
 /**
  * One event from the watcher: store it for the bell, then push it to every
- * subscribed browser and send it on WhatsApp.
+ * subscribed browser and send it on WhatsApp and email.
  *
  * The watcher has already applied quiet hours and decided whether this event
  * should interrupt anyone (`push`). The bell always gets it.
@@ -8,6 +8,7 @@
 import { sql } from './db.js';
 import { sendPush } from './webpush.js';
 import { whatsappConfig, recipientsFor, sendWhatsApp } from './whatsapp.js';
+import { emailConfig, emailRecipientsFor, sendEmail } from './email.js';
 
 const KINDS = ['opened', 'updated', 'reminder', 'escalated', 'overdue', 'acknowledged', 'resolved', 'digest', 'test'];
 const LEVELS = ['critical', 'action', 'info'];
@@ -84,7 +85,22 @@ export async function deliver(event) {
     [event.key, event.kind, event.level, event.title, event.body, event.url, event.project ?? ''],
   );
   const id = Number(row.id);
-  const result = { id, push: null, whatsapp: null };
+  const result = { id, push: null, whatsapp: null, email: null };
+
+  // Email never interrupts anyone, so quiet hours do not hold it back: an
+  // overdue alert at night is in the inbox by morning.
+  const mail = emailConfig();
+  if (mail) {
+    const targets = emailRecipientsFor(event, mail.recipients);
+    let sent = 0;
+    for (const t of targets) {
+      const r = await sendEmail(mail, t.to, event).catch((err) => ({ ok: false, status: 0, detail: err?.name ?? 'error' }));
+      if (r.ok) sent++;
+      await logDelivery(id, 'email', t.to.replace(/^(.).*@/, '$1…@'), r);
+    }
+    result.email = { recipients: targets.length, sent };
+  }
+
   if (!event.push) return result;
 
   result.push = await pushToAll(id, event);

@@ -9,7 +9,7 @@ const cfg = {
   timezone: 'Asia/Kolkata', siteUrl: 'https://example.test',
   resolveWithin: { critical: { hours: 4 }, action: { workingDays: 2 }, endOfDay: '18:00' },
   deadlines: { workingDays: [1, 2, 3, 4, 5], holidays: ['2026-12-25'] },
-  people: { assignees: ['dev'], lead: 'boss', owners: { 'Web developer': ['webdev'] } },
+  people: { assignees: ['dev'], lead: 'boss', owners: { 'Web developer': ['webdev'] }, names: { webdev: 'Ravi', a: 'Asha' } },
 };
 
 test('zonedIso turns a local time in the project zone into UTC', () => {
@@ -32,10 +32,10 @@ test('resolve-by: hours for critical, working days for action, the milestone dat
   assert.equal(prettyDateTime('2026-12-28T12:30:00.000Z', 'Asia/Kolkata'), '28 Dec 2026, 18:00');
 });
 
-test('owner: a role maps to named people', () => {
-  assert.equal(ownerLabel({ owner: 'Web developer' }, cfg), 'Web developer (@webdev)');
-  assert.equal(ownerLabel({ owner: 'Designer' }, cfg), 'Designer (@dev)');
-  assert.equal(ownerLabel({ owner: 'Milestone task owners', ownerLogins: ['a', 'b'] }, cfg), '@a, @b');
+test('owner: a role maps to named people, and a GitHub login is never shown', () => {
+  assert.equal(ownerLabel({ owner: 'Web developer' }, cfg), 'Web developer (Ravi)');
+  assert.equal(ownerLabel({ owner: 'Designer' }, cfg), 'Designer'); // 'dev' has no name: the role alone
+  assert.equal(ownerLabel({ owner: 'Milestone task owners', ownerLogins: ['a', 'b'] }, cfg), 'Milestone task owners (Asha)');
   assert.equal(ownerLabel({ owner: 'X' }, { people: {} }), 'X (nobody named yet)');
 });
 

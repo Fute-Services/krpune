@@ -66,7 +66,7 @@ async function digestDue() {
     const since = new Date(now.getTime() - 26 * 3600e3).toISOString();
     const comments = await gh.get(`/issues/${issue.number}/comments?since=${since}&per_page=100`);
     const today = ymdInZone(now, cfg.timezone);
-    return !comments.some((c) => c.body?.includes('Daily digest') && ymdInZone(new Date(c.created_at), cfg.timezone) === today);
+    return !comments.some((c) => /Daily (digest|summary)/.test(c.body ?? '') && ymdInZone(new Date(c.created_at), cfg.timezone) === today);
   } catch (err) {
     log(`skip digest: could not tell if today's was posted (${err.message})`);
     return false;
@@ -140,22 +140,24 @@ for (const e of events) {
 
 // ---- digest ----------------------------------------------------------------
 if (digest) {
-  const lines = [`${cfg.project} - Daily digest, ${prettyDate(ymdInZone(now, cfg.timezone))}`, ''];
+  const lines = [`${cfg.project} - Daily summary, ${prettyDate(ymdInZone(now, cfg.timezone))}`, ''];
 
+  // One line per item, "STATUS: title. Owner: ... Due ... Ack." The email
+  // (api/_lib/email.js) lays these lines out as cards, so keep the shape.
   lines.push('Needs attention:');
   if (!snapshot.length) lines.push('- Nothing. All checks pass.');
   const rank = (s) => (s.overdue ? 0 : s.level === 'critical' ? 1 : 2);
   for (const s of [...snapshot].sort((a, b) => rank(a) - rank(b))) {
     const status = s.overdue ? 'OVERDUE' : LEVEL_LABEL[s.level];
-    const due = s.resolveBy ? `, resolve by ${prettyDateTime(s.resolveBy, cfg.timezone)}` : '';
-    const ack = s.ackBy ? `, ${s.ackBy} is on it` : ', not acknowledged';
-    lines.push(`- ${status}: ${s.title} (#${s.number}) - owner ${s.owner || 'see issue'}${due}${ack}`);
+    const due = s.resolveBy ? ` ${s.overdue ? 'Was due' : 'Due'} ${prettyDateTime(s.resolveBy, cfg.timezone)}.` : '';
+    const ack = s.ackBy ? ` ${s.ackBy} is on it.` : ' Not acknowledged yet.';
+    lines.push(`- ${status}: ${s.title}. Owner: ${s.owner || 'not set'}.${due}${ack}`);
   }
 
-  lines.push('', 'Deadlines:');
+  lines.push('', 'Delivery dates:');
   const ms = deadlines.info?.milestones ?? [];
   if (!deadlines.ran) lines.push('- Could not read milestones today.');
-  else if (!ms.length) lines.push('- No committed delivery date is set. Add them under "milestones" in watch/watch.config.json to get deadline warnings.');
+  else if (!ms.length) lines.push('- No delivery dates have been set yet, so deadline risk cannot be measured.');
   for (const m of ms) {
     const state =
       m.status === 'done' ? 'no open tasks'
@@ -189,7 +191,7 @@ if (digest) {
   await telegram.send(chat, issue?.html_url && !issue.dryRun ? `${text}\n\n${issue.html_url}` : text);
   await server.send({
     project: cfg.project, key: 'digest', kind: 'digest', level: 'info',
-    title: `Daily digest, ${prettyDate(ymdInZone(now, cfg.timezone))}`,
+    title: `Daily summary, ${prettyDate(ymdInZone(now, cfg.timezone))}`,
     body: lines.slice(2).join('\n'),
     url: issue?.html_url && !issue.dryRun ? issue.html_url : undefined,
     push: true,

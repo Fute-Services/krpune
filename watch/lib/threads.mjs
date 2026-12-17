@@ -20,7 +20,7 @@
  */
 import { createHash } from 'node:crypto';
 import { render, renderIssue } from './message.mjs';
-import { ownersOf, ownerLabel, resolveByFor, prettyDateTime } from './accountability.mjs';
+import { ownersOf, ownerLabel, ownerNames, personName, resolveByFor, prettyDateTime } from './accountability.mjs';
 import { ymdInZone } from './deadline.mjs';
 import { drillTimings, DRILL_LABEL } from './drill.mjs';
 
@@ -121,8 +121,10 @@ export async function reconcile({ gh, cfg, findings, results, now, compose, log,
     }
   }
 
-  const lead = cfg.people.lead ? `@${cfg.people.lead}` : null;
-  const mention = (logins) => logins.map((l) => `@${l}`).join(' ');
+  // Names, never GitHub logins: comments are read by management too. The
+  // owners still hear about it, because the issue is assigned to them.
+  const lead = personName(cfg.people.lead, cfg);
+  const mention = (logins) => logins.map((l) => personName(l, cfg)).filter(Boolean).join(', ');
   const comment = (number, text, what) =>
     gh.write('POST', `/issues/${number}/comments`, { body: `${text}\n\n${NOTE}` }, what);
 
@@ -148,9 +150,9 @@ export async function reconcile({ gh, cfg, findings, results, now, compose, log,
     if (issue.comments > 0) {
       const comments = await gh.get(`/issues/${issue.number}/comments?per_page=100`);
       const reply = comments.find((c) => !c.body.includes(NOTE));
-      if (reply) return { by: reply.user?.login ?? 'someone', at: reply.created_at ?? nowIso, source: 'github' };
+      if (reply) return { by: personName(reply.user?.login, cfg) ?? 'A team member', at: reply.created_at ?? nowIso, source: 'github' };
     }
-    if (issue.labels.some((l) => l.name === 'watch:ack')) return { by: 'someone (watch:ack label)', at: nowIso, source: 'github' };
+    if (issue.labels.some((l) => l.name === 'watch:ack')) return { by: 'A team member', at: nowIso, source: 'github' };
     return null;
   }
 

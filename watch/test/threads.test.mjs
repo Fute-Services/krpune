@@ -52,7 +52,7 @@ const cfg = {
   project: 'KRC Pune',
   timezone: 'Asia/Kolkata',
   siteUrl: 'https://example.test',
-  people: { assignees: ['dev'], lead: 'lead', owners: { 'Web developer': ['webdev'] } },
+  people: { assignees: ['dev'], lead: 'lead', owners: { 'Web developer': ['webdev'] }, names: { webdev: 'Ravi', lead: 'Anil' } },
   notify: { criticalRepeatMinutes: 30, escalateAfterMinutes: 60 },
   resolveWithin: { critical: { hours: 4 }, action: { workingDays: 2 }, endOfDay: '18:00' },
   deadlines: { workingDays: [1, 2, 3, 4, 5], holidays: [] },
@@ -83,7 +83,7 @@ test('an alert is opened once, reminded, escalated, silenced by a reply, and clo
   assert.deepEqual(gh.issues[0].assignees, ['webdev']);
   assert.equal(parseState(gh.issues[0].body).key, 'media-broken');
   // Every alert says who, what, by when and what it costs.
-  assert.match(gh.issues[0].body, /\*\*Owner:\*\* Web developer \(@webdev\)/);
+  assert.match(gh.issues[0].body, /\*\*Owner:\*\* Web developer \(Ravi\)/);
   assert.match(gh.issues[0].body, /\*\*Resolve by:\*\* 2 Dec 2026, 17:30/); // 08:00 UTC + 4 h, in IST
   assert.equal(parseState(gh.issues[0].body).dueBy, '2026-12-02T12:00:00.000Z');
 
@@ -96,7 +96,7 @@ test('an alert is opened once, reminded, escalated, silenced by a reply, and clo
 
   const escalated = await run(gh, [finding()], 65);
   assert.deepEqual(types(escalated), ['escalated']);
-  assert.match(gh.comments[1].at(-1).body, /@lead please take a look/);
+  assert.match(gh.comments[1].at(-1).body, /Anil please take a look/);
   assert.deepEqual(types(await run(gh, [finding()], 100)), ['reminder']); // escalates only once
 
   // Someone replies on the issue: that is an acknowledgement, and reminders stop.
@@ -104,7 +104,7 @@ test('an alert is opened once, reminded, escalated, silenced by a reply, and clo
   gh.issues[0].comments++;
   const acked = await run(gh, [finding()], 110);
   assert.deepEqual(types(acked), ['acknowledged']);
-  assert.equal(acked.snapshot[0].ackBy, 'webdev');
+  assert.equal(acked.snapshot[0].ackBy, 'Ravi');
   assert.ok(gh.issues[0].labels.some((l) => l.name === 'watch:ack'));
   assert.deepEqual(types(await run(gh, [finding()], 200)), []);
 
@@ -117,7 +117,7 @@ test('an alert is opened once, reminded, escalated, silenced by a reply, and clo
   // Past the 4-hour resolve-by time it is overdue, acknowledged or not, and the lead is told once.
   const late = await run(gh, [worse], 245);
   assert.deepEqual(types(late), ['overdue']);
-  assert.match(gh.comments[1].at(-1).body, /\*\*Overdue\.\*\*.*@webdev.*@lead please follow up/s);
+  assert.match(gh.comments[1].at(-1).body, /\*\*Overdue\.\*\*.*Ravi.*Anil please follow up/s);
   assert.ok(gh.issues[0].labels.some((l) => l.name === 'watch:overdue'));
   assert.equal(late.snapshot[0].overdue, true);
   assert.deepEqual(types(await run(gh, [worse], 250)), []);

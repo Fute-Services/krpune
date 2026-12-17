@@ -115,6 +115,11 @@ export function personName(login, cfg) {
   return cfg.people?.names?.[login] ?? `@${login}`;
 }
 
+function ownerNames(e, cfg) {
+  const owners = e.finding?.ownerLogins ?? cfg.people?.owners?.[e.finding?.owner] ?? [];
+  return owners.map((l) => personName(l, cfg)).join(', ');
+}
+
 export function nudgeAddressee(e, cfg) {
   // "No response" goes to the lead; everything else talks to the owners.
   if (e.type === 'escalated') return personName(cfg.people?.lead, cfg) ?? 'Team';
@@ -131,7 +136,7 @@ export function plainNudge(e, cfg) {
       `and is still open after ${e.openFor}. Please fix it today, or tell the lead what is blocking you.`;
   }
   if (e.type === 'escalated') {
-    return `${who}, nobody has picked up "${f.title}" in ${e.openFor}. The owner is ${f.ownerText ?? f.owner}.${by} ` +
+    return `${who}, nobody has picked up "${f.title}" in ${e.openFor}. The owner is ${ownerNames(e, cfg) || f.owner}.${by} ` +
       'Please assign it or call the owner now.';
   }
   return `${who}, "${f.title}" is still open after ${e.openFor}.${by} ` +
@@ -141,18 +146,26 @@ export function plainNudge(e, cfg) {
 export async function nudge(e, cfg, { apiKey = process.env.GROQ_API_KEY, log = () => {} } = {}) {
   const plain = plainNudge(e, cfg);
   if (!apiKey || !cfg.ai) return plain;
-  const tone = { reminder: 'a friendly but firm reminder', escalated: 'an urgent note to the team lead', overdue: 'a serious note that a deadline was missed' }[e.type] ?? 'a short note';
+  const tone = {
+    reminder: 'a friendly but firm nudge: the task is still open',
+    escalated: 'an urgent note to the team lead: nobody has picked the task up',
+    overdue: 'a serious note: the deadline was missed',
+  }[e.type] ?? 'a short note';
+  // The model gets the facts and the plain version, and writes its own words.
+  // Copying the plain version back is allowed; changing a fact is not.
   const prompt =
-    `Rewrite this message as ${tone} from the project manager, sent on WhatsApp. ` +
-    'Talk directly to the person it starts with, by that name. Plain, simple English, 2 or 3 short sentences, no emoji, no greeting line, no sign-off. ' +
-    'Keep every number, date, time, duration and quoted title exactly as written. Do not add any fact, number, deadline or consequence that is not there. ' +
-    'Reply with the message only.\n\n' + plain;
+    `You are the project manager. Write a WhatsApp message to ${nudgeAddressee(e, cfg)}: ${tone}. ` +
+    'Sound like a real person who cares about the delivery date, not a system: vary the wording, be direct, be polite. ' +
+    'Start with their name. 2 or 3 short sentences in plain, simple English. No emoji, no greeting line, no sign-off. ' +
+    'Use every fact below exactly as written (numbers, dates, times, durations and the quoted title, character for character). ' +
+    'Do not add any other number, date, deadline or consequence. Reply with the message only.\n\n' +
+    `Facts, written plainly:\n${plain}`;
   try {
     const res = await fetch(cfg.ai.endpoint, {
       method: 'POST',
       headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        model: cfg.ai.model, temperature: 0.4, max_tokens: 300,
+        model: cfg.ai.model, temperature: 0.8, max_tokens: 1200, reasoning_effort: 'low',
         messages: [{ role: 'user', content: prompt }],
       }),
       signal: AbortSignal.timeout(cfg.ai.timeoutMs),

@@ -8,6 +8,8 @@
  * invent a date, a size or an alert.
  */
 
+import { personName, ownerNames } from './accountability.mjs';
+
 export const LEVEL_LABEL = { critical: 'URGENT', action: 'Action needed', info: 'Info' };
 
 export function render(finding, cfg, wording = {}) {
@@ -110,21 +112,11 @@ export async function reword(finding, cfg, { apiKey = process.env.GROQ_API_KEY, 
  * version only when it has exactly the same numbers (times, dates, durations)
  * as the fixed one, so it cannot move a deadline or invent one.
  */
-export function personName(login, cfg) {
-  if (!login) return null;
-  return cfg.people?.names?.[login] ?? `@${login}`;
-}
-
-function ownerNames(e, cfg) {
-  const owners = e.finding?.ownerLogins ?? cfg.people?.owners?.[e.finding?.owner] ?? [];
-  return owners.map((l) => personName(l, cfg)).join(', ');
-}
 
 export function nudgeAddressee(e, cfg) {
   // "No response" goes to the lead; everything else talks to the owners.
   if (e.type === 'escalated') return personName(cfg.people?.lead, cfg) ?? 'Team';
-  const owners = e.finding?.ownerLogins ?? cfg.people?.owners?.[e.finding?.owner] ?? [];
-  return owners.map((l) => personName(l, cfg)).join(', ') || 'Team';
+  return ownerNames(e.finding, cfg).join(', ') || e.finding?.owner || 'Team';
 }
 
 export function plainNudge(e, cfg) {
@@ -136,7 +128,7 @@ export function plainNudge(e, cfg) {
       `and is still open after ${e.openFor}. Please fix it today, or tell the lead what is blocking you.`;
   }
   if (e.type === 'escalated') {
-    return `${who}, nobody has picked up "${f.title}" in ${e.openFor}. The owner is ${ownerNames(e, cfg) || f.owner}.${by} ` +
+    return `${who}, nobody has picked up "${f.title}" in ${e.openFor}. The owner is ${ownerNames(f, cfg).join(', ') || f.owner}.${by} ` +
       'Please assign it or call the owner now.';
   }
   return `${who}, "${f.title}" is still open after ${e.openFor}.${by} ` +

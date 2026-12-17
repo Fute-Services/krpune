@@ -78,11 +78,25 @@ export function ownersOf(finding, cfg) {
   return cfg.people?.assignees ?? [];
 }
 
-/** "Web developer (@yogesh968)". */
+/**
+ * A person's name as people read it. GitHub logins never appear in any
+ * message, email or comment: a login without a name in people.names is
+ * simply left out, and the role is shown instead.
+ */
+export function personName(login, cfg) {
+  return (login && cfg.people?.names?.[login]) || null;
+}
+
+export function ownerNames(finding, cfg) {
+  return ownersOf(finding, cfg).map((l) => personName(l, cfg)).filter(Boolean);
+}
+
+/** "Web developer (Yogesh)": the role and the names, never a GitHub login. */
 export function ownerLabel(finding, cfg) {
-  const logins = ownersOf(finding, cfg).map((l) => `@${l}`);
-  if (finding.ownerLogins?.length) return logins.join(', ');
-  return logins.length ? `${finding.owner} (${logins.join(', ')})` : `${finding.owner} (nobody named yet)`;
+  const names = ownerNames(finding, cfg);
+  if (finding.ownerLogins?.length) return names.length ? `${finding.owner} (${names.join(', ')})` : finding.owner;
+  if (names.length) return `${finding.owner} (${names.join(', ')})`;
+  return ownersOf(finding, cfg).length ? finding.owner : `${finding.owner} (nobody named yet)`;
 }
 
 /**

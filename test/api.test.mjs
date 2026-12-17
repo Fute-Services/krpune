@@ -246,8 +246,22 @@ test('email: recipients parse, and only desk-worthy events are emailed', () => {
 });
 
 test('email: subject is one line and HTML is escaped', () => {
-  assert.equal(emailSubject({ kind: 'overdue', project: 'KRC', title: 'Site\ndown' }), '[KRC] Overdue: Site down');
+  assert.equal(emailSubject({ kind: 'overdue', project: 'KRC', title: 'Site\ndown' }), 'KRC · Overdue: Site down');
   const html = emailHtml({ kind: 'opened', level: 'critical', title: '<script>x</script>', body: 'a & b', url: 'https://x.test/"q' }, 'https://s.test');
   assert.ok(!html.includes('<script>'));
   assert.ok(html.includes('&lt;script&gt;') && html.includes('a &amp; b') && html.includes('&quot;q'));
+});
+
+import { digestSections, digestItem } from '../api/_lib/email.js';
+
+test('email: the daily summary is laid out as sections and cards', () => {
+  const body = 'Needs attention:\n- OVERDUE: Site sync. Owner: Web developer (Yogesh). Was due 7 Dec 2026, 18:00. Not acknowledged yet.\n\nLast 24 hours:\n- 3 commits on main';
+  const s = digestSections(body);
+  assert.deepEqual(s.map((x) => x.heading), ['Needs attention', 'Last 24 hours']);
+  const card = digestItem(s[0].items[0]);
+  assert.equal(card.status.label, 'Overdue');
+  assert.equal(card.title, 'Site sync');
+  assert.equal(card.owner, 'Web developer (Yogesh)');
+  assert.equal(card.rest, 'Was due 7 Dec 2026, 18:00. Not acknowledged yet.');
+  assert.equal(digestItem('3 commits on main'), null);
 });
